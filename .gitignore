@@ -22,3 +22,10 @@ test-results/
 *.license
 __pycache__/
 *.pyc
+.firebase/
+*-debug.log
+invora-cloud/lib/
+
+# Pinned OCR tooling dependencies and generated web runtime
+invora-app/tooling/node_modules/
+invora-app/web/ocr/

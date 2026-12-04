@@ -44,8 +44,8 @@ public sealed class ReportService(RetailOperations r,InventoryValuationService v
         if(!string.IsNullOrWhiteSpace(search)){var term=search.Trim().ToUpperInvariant();var digits=new string(term.Where(char.IsAsciiDigit).ToArray());var local=digits.Length>=10?digits[^10..]:digits;parties=parties.Where(x=>x.Name.ToUpper().Contains(term)||x.Phone.Contains(term)||x.AlternatePhone.Contains(term)||(digits.Length>=3 && (x.Phone.Contains(digits)||x.AlternatePhone.Contains(digits)))||(local.Length>=10 && (x.Phone.Contains(local)||x.AlternatePhone.Contains(local))));}
         var q=parties.Select(p=>new AccountProjection{Id=p.Id,Name=p.Name,Phone=p.Phone,AlternatePhone=p.AlternatePhone,Address=p.Address,OriginalDate=r.Db.Set<LedgerEntry>().Where(e=>e.BranchId==branch&&e.PartyId==p.Id).Min(e=>(DateOnly?)e.BusinessDate),PromiseDate=r.Db.Set<PaymentFollowUp>().Where(f=>f.CustomerId==p.Id&&f.BranchId==branch&&f.SaleId==null&&f.ExistingDueId==null&&(f.Kind=="Promise"||f.Kind=="ClearPromise")).OrderByDescending(f=>f.CreatedAtUtc).ThenByDescending(f=>f.Id).Select(f=>f.PromiseDate).FirstOrDefault(),NextContactDate=r.Db.Set<PaymentFollowUp>().Where(f=>f.CustomerId==p.Id&&f.BranchId==branch&&f.SaleId==null&&f.ExistingDueId==null).OrderByDescending(f=>f.CreatedAtUtc).ThenByDescending(f=>f.Id).Select(f=>f.NextContactDate).FirstOrDefault(),TradeBalance=r.Db.Set<LedgerEntry>().Where(e=>e.BranchId==branch && e.PartyId==p.Id && !e.Kind.StartsWith("LenDen")).Sum(e=>(decimal?)(e.Debit-e.Credit))??0,IndependentBalance=r.Db.Set<LedgerEntry>().Where(e=>e.BranchId==branch && e.PartyId==p.Id && e.Kind.StartsWith("LenDen")).Sum(e=>(decimal?)(e.Debit-e.Credit))??0});
         q=filter switch{"owed"=>q.Where(x=>x.TradeBalance+x.IndependentBalance>0),"credit"=>q.Where(x=>x.TradeBalance+x.IndependentBalance<0),"trade"=>q.Where(x=>x.TradeBalance+x.IndependentBalance>0),"independent"=>q.Where(x=>x.TradeBalance+x.IndependentBalance>0),"promised"=>q.Where(x=>x.PromiseDate!=null&&x.TradeBalance+x.IndependentBalance>0),"followup"=>q.Where(x=>(x.NextContactDate<=today||x.PromiseDate<=today)&&(x.TradeBalance+x.IndependentBalance>0)),"missed"=>q.Where(x=>x.PromiseDate<today&&(x.TradeBalance+x.IndependentBalance>0)),_=>q};
-        if(originalFrom is not null) q=q.Where(x=>x.OriginalDate>=originalFrom);
-        if(originalTo is not null) q=q.Where(x=>x.OriginalDate<=originalTo);
+        // Remaining-debt dates are derived after document settlement and account credit.
+
         if(amountMin is not null) q=q.Where(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)>=amountMin);
         if(amountMax is not null) q=q.Where(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)<=amountMax);
         return q;
@@ -55,55 +55,10 @@ public sealed class ReportService(RetailOperations r,InventoryValuationService v
         var safety=await CustomerSafetyService.StatusesAsync(r.Db,items.Select(x=>x.Id),ct);
         return items.Select(x=>new CustomerAccountRow(x.Id,x.Name,x.Phone,x.AlternatePhone,x.PromiseDate,x.NextContactDate,x.TradeBalance,x.IndependentBalance,safety.GetValueOrDefault(x.Id,"Clear")){Address=x.Address,OriginalDate=x.OriginalDate}).ToArray();
     }
-    public async Task<object> DashboardAsync(Guid branch,DateOnly? from,DateOnly? to,CancellationToken ct)
+    private async Task<CustomerAccountRow[]> EnrichOriginsAsync(Guid branch,CustomerAccountRow[] accounts,CancellationToken ct)
     {
-        await r.BranchAsync(branch,"reports.view",ct);var business=await r.Db.Businesses.SingleAsync(ct);var today=DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,TimeZoneInfo.FindSystemTimeZoneById(business.TimeZone)).Date);var start=from??today;var end=to??today;RetailOperations.Check(start<=end,"Invalid report period.");
-        var sales=r.Db.Set<Sale>().Where(x=>x.BranchId==branch && x.Status!="Draft" && x.BusinessDate>=start && x.BusinessDate<=end);
-        var notes=r.Db.Set<SaleReturn>().Where(x=>r.Db.Set<Sale>().Any(s=>s.Id==x.SaleId && s.BranchId==branch) && x.BusinessDate>=start && x.BusinessDate<=end);
-        var creditIds=notes.Select(x=>x.Id);var returnedLines=r.Db.Set<SaleReturnItem>().Where(x=>creditIds.Contains(x.SaleReturnId));
-        var gross=await sales.SumAsync(x=>x.Total,ct);var credits=await notes.SumAsync(x=>x.Credit,ct);var revenue=await sales.SumAsync(x=>x.Taxable,ct)-await returnedLines.SumAsync(x=>x.Taxable,ct);
-        var cost=await sales.SumAsync(x=>x.Cost,ct)-await returnedLines.SumAsync(x=>x.Cost,ct);
-        var payments=r.Db.Set<Payment>().Where(x=>x.BranchId==branch && x.BusinessDate>=start && x.BusinessDate<=end);
-        var inAmount=await payments.Where(x=>x.Direction=="In").SumAsync(x=>x.Amount,ct);var outAmount=await payments.Where(x=>x.Direction=="Out").SumAsync(x=>x.Amount,ct);
-        var expenses=await r.Db.Set<Expense>().Where(x=>x.BranchId==branch && x.BusinessDate>=start && x.BusinessDate<=end).SumAsync(x=>x.ReversesExpenseId==null?x.Amount:-x.Amount,ct);
-        var balances=await (from e in r.Db.Set<LedgerEntry>() join p in r.Db.Set<Party>() on e.PartyId equals p.Id where e.BranchId==branch group new{e,p} by new{e.PartyId,p.Kind,Independent=e.Kind.StartsWith("LenDen")} into g select new{g.Key.Kind,g.Key.Independent,Amount=g.Sum(x=>x.e.Debit-x.e.Credit)}).ToArrayAsync(ct);
-        decimal? stockValue=null,stockPurchaseValue=null;
-        if(r.Can("inventory.cost.view"))
-        {
-            var units=await r.Db.Set<StockUnit>().AsNoTracking().Where(x=>x.BranchId==branch&&x.Status==DeviceStatus.InStock).ToArrayAsync(ct);
-            var layers=await r.Db.Set<StockCostLayer>().AsNoTracking().Where(x=>x.BranchId==branch&&x.RemainingQuantity>0).ToArrayAsync(ct);
-            stockValue=units.Sum(x=>x.Cost)+layers.Sum(x=>x.RemainingQuantity*x.UnitCost);
-            stockPurchaseValue=(await valuation.UnitsAsync(units,ct)).Values.Sum()+(await valuation.QuantitiesAsync(layers,ct)).Values.Sum();
-        }
-        var methods=await payments.GroupBy(x=>x.Method).Select(g=>new{method=g.Key,received=g.Where(x=>x.Direction=="In").Sum(x=>x.Amount),paid=g.Where(x=>x.Direction=="Out").Sum(x=>x.Amount)}).ToArrayAsync(ct);
-        var financeAssigned=await r.Db.Set<LedgerEntry>().Where(x=>x.BranchId==branch&&(x.Kind=="FinanceAssigned"||x.Kind=="FinanceReturnReversal")).SumAsync(x=>x.Credit-x.Debit,ct);
-        return new{from=start,to=end,grossSales=gross,creditNotes=credits,netSales=gross-credits,revenue,paymentsReceived=inAmount,paymentsPaid=outAmount,cashFlow=inAmount-outAmount-expenses,expenses,customerOutstanding=balances.Where(x=>x.Kind==PartyKind.Customer && x.Amount>0).Sum(x=>x.Amount),customerCredit=balances.Where(x=>x.Kind==PartyKind.Customer && x.Amount<0).Sum(x=>-x.Amount),financeAssigned,supplierPayable=balances.Where(x=>x.Kind==PartyKind.Supplier && x.Amount<0).Sum(x=>-x.Amount),supplierReceivable=balances.Where(x=>x.Kind==PartyKind.Supplier && x.Amount>0).Sum(x=>x.Amount),stockValue,stockPurchaseValue,grossProfit=r.Can("profit.view")?(decimal?)(revenue-cost):null,estimatedOperatingProfit=r.Can("profit.view")?(decimal?)(revenue-cost-expenses):null,stockDevices=await r.Db.Set<StockUnit>().CountAsync(x=>x.BranchId==branch && x.Status==DeviceStatus.InStock,ct),methods};
-    }
-    public async Task<object> AccountsAsync(Guid branch,int page,int size,string? search,CancellationToken ct,string? filter=null,DateOnly? originalFrom=null,DateOnly? originalTo=null,decimal? amountMin=null,decimal? amountMax=null,string? sortBy=null,string? sortDirection=null)
-    {
-        await r.BranchAsync(branch,"customers.credit.view",ct);RetailOperations.Page(page,size);
-        RetailOperations.Check(amountMin is null || amountMin>=0,"Minimum amount must be nonnegative.");RetailOperations.Check(amountMax is null || amountMax>=0,"Maximum amount must be nonnegative.");RetailOperations.Check(amountMin is null || amountMax is null || amountMin<=amountMax,"Minimum amount cannot exceed maximum amount.");
-        var q=AccountQuery(branch,search,filter,await r.TodayAsync(ct),originalFrom,originalTo,amountMin,amountMax).Where(x=>x.TradeBalance+x.IndependentBalance!=0);var desc=string.Equals(sortDirection,"desc",StringComparison.OrdinalIgnoreCase);
-        IQueryable<AccountProjection> ordered=sortBy?.ToLowerInvariant() switch {"originaldate" or "date"=>desc?q.OrderByDescending(x=>x.OriginalDate??DateOnly.MaxValue).ThenBy(x=>x.Name).ThenBy(x=>x.Id):q.OrderBy(x=>x.OriginalDate??DateOnly.MaxValue).ThenBy(x=>x.Name).ThenBy(x=>x.Id),"amount"=>desc?q.OrderByDescending(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)).ThenBy(x=>x.Name).ThenBy(x=>x.Id):q.OrderBy(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)).ThenBy(x=>x.Name).ThenBy(x=>x.Id),_=>desc?q.OrderByDescending(x=>x.Name).ThenBy(x=>x.Id):q.OrderBy(x=>x.Name).ThenBy(x=>x.Id)};
-        var pageRows=await ordered.Skip((page-1)*size).Take(size).ToArrayAsync(ct);return new{items=await AccountRowsAsync(pageRows,ct),page,pageSize=size,totalItems=await q.LongCountAsync(ct)};
-    }
-    public async Task<CustomerAccountRow> AccountAsync(Guid branch,Guid customerId,CancellationToken ct)
-    {
-        await r.BranchAsync(branch,"customers.credit.view",ct);
-        var account=await AccountQuery(branch,null,null,await r.TodayAsync(ct)).SingleOrDefaultAsync(x=>x.Id==customerId,ct)
-            ??throw new Invora.Domain.Common.DomainException("NOT_FOUND","Customer account not found.");
-        return (await AccountRowsAsync([account],ct))[0];
-    }
-    public async Task<CustomerRegisterReport> CustomerRegisterReportAsync(Guid branch,string? search,string? filter,CancellationToken ct,DateOnly? originalFrom=null,DateOnly? originalTo=null,decimal? amountMin=null,decimal? amountMax=null,string? sortBy=null,string? sortDirection=null)
-    {
-        await r.BranchAsync(branch,"customers.credit.view",ct);await r.BranchAsync(branch,"reports.export",ct);
-        await using var snapshot=await r.Db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
-        RetailOperations.Check(amountMin is null || amountMin>=0,"Minimum amount must be nonnegative.");RetailOperations.Check(amountMax is null || amountMax>=0,"Maximum amount must be nonnegative.");RetailOperations.Check(amountMin is null || amountMax is null || amountMin<=amountMax,"Minimum amount cannot exceed maximum amount.");
-        var today=await r.TodayAsync(ct);var q=AccountQuery(branch,search,filter,today,originalFrom,originalTo,amountMin,amountMax).Where(x=>x.TradeBalance+x.IndependentBalance!=0);
-        RetailOperations.Check(await q.CountAsync(ct)<=20000,"Customer register exceeds 20,000 accounts. Narrow the customer search before exporting.");
-        var desc=string.Equals(sortDirection,"desc",StringComparison.OrdinalIgnoreCase);IQueryable<AccountProjection> ordered=sortBy?.ToLowerInvariant() switch {"originaldate" or "date"=>desc?q.OrderByDescending(x=>x.OriginalDate??DateOnly.MaxValue).ThenBy(x=>x.Name).ThenBy(x=>x.Id):q.OrderBy(x=>x.OriginalDate??DateOnly.MaxValue).ThenBy(x=>x.Name).ThenBy(x=>x.Id),"amount"=>desc?q.OrderByDescending(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)).ThenBy(x=>x.Name).ThenBy(x=>x.Id):q.OrderBy(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)).ThenBy(x=>x.Name).ThenBy(x=>x.Id),_=>q.OrderBy(x=>x.Name).ThenBy(x=>x.Id)};
-        var accounts=await AccountRowsAsync(await ordered.ToArrayAsync(ct),ct);
-        var documents=await collections.OpenRowsAsync(branch,ct);
+        if(accounts.Length==0)return accounts;
+        var documents=await collections.OpenRowsAsync(branch,ct,accounts.Select(x=>x.Id).ToArray());
         var grouped=documents.GroupBy(x=>x.CustomerId).ToDictionary(x=>x.Key,x=>x.ToArray());
         var accountIds=accounts.Select(x=>x.Id).ToArray();
         var openSaleIds=documents.Where(x=>x.Kind=="invoice"&&accountIds.Contains(x.CustomerId)).Select(x=>x.Id).ToArray();
@@ -129,8 +84,101 @@ public sealed class ReportService(RetailOperations r,InventoryValuationService v
             var items=grouped.GetValueOrDefault(x.Id)??[];
             var sources=items.Select(d=>new RegisterOrigin(d.BusinessDate,d.Kind=="invoice"?"Invoice":"Old due",d.Reference,d.Kind=="invoice"?descriptions.GetValueOrDefault(d.Id,""):d.Description+(d.SafetyStatus=="Clear"&&d.CompanionName.Length>0?" · With: "+d.CompanionName+" "+d.CompanionPhone+" (reference only)":""),d.Outstanding))
                 .Concat(independent.GetValueOrDefault(x.Id)??[]).OrderBy(d=>d.Date).ThenBy(d=>d.Source).ThenBy(d=>d.Reference).ToArray();
-            return x with{Origins=sources,OpenDocumentCount=items.Length,OpenDocumentTotal=items.Sum(d=>d.Outstanding),NextDocumentDue=items.Select(d=>d.PromiseDate??d.DueDate).Where(d=>d.HasValue).Min(),NextDocumentContact=items.Select(d=>d.NextContactDate).Where(d=>d.HasValue).Min()};
+            var credit=Math.Max(0,sources.Sum(o=>o.Outstanding)-x.LenaHai);
+            var remaining=new List<RegisterOrigin>();
+            foreach(var origin in sources){var applied=Math.Min(credit,origin.Outstanding);credit-=applied;if(origin.Outstanding>applied)remaining.Add(origin with{Outstanding=origin.Outstanding-applied});}
+            return x with{OriginalDate=x.LenaHai>0?remaining.Select(o=>(DateOnly?)o.Date).Min():x.NetBalance==0?null:x.OriginalDate,Origins=remaining.ToArray(),OpenDocumentCount=items.Length,OpenDocumentTotal=items.Sum(d=>d.Outstanding),NextDocumentDue=items.Select(d=>d.PromiseDate??d.DueDate).Where(d=>d.HasValue).Min(),NextDocumentContact=items.Select(d=>d.NextContactDate).Where(d=>d.HasValue).Min()};
         }).ToArray();
+        return rows;
+    }
+    private static CustomerAccountRow[] FilterAndSort(CustomerAccountRow[] rows,DateOnly? from,DateOnly? to,string? sortBy,string? direction)
+    {
+        RetailOperations.Check(from is null||to is null||from<=to,"From date must be on or before To date.");
+        var filtered=rows.Where(x=>(from is null||x.FirstOriginalDate>=from)&&(to is null||x.FirstOriginalDate<=to));
+        var desc=string.Equals(direction,"desc",StringComparison.OrdinalIgnoreCase);
+        IOrderedEnumerable<CustomerAccountRow> sorted=sortBy?.ToLowerInvariant() switch{
+            "originaldate" or "date"=>desc?filtered.OrderByDescending(x=>x.FirstOriginalDate??DateOnly.MaxValue):filtered.OrderBy(x=>x.FirstOriginalDate??DateOnly.MaxValue),
+            "amount"=>desc?filtered.OrderByDescending(x=>Math.Abs(x.NetBalance)):filtered.OrderBy(x=>Math.Abs(x.NetBalance)),
+            _=>desc?filtered.OrderByDescending(x=>x.Name):filtered.OrderBy(x=>x.Name)};
+        return sorted.ThenBy(x=>x.Name).ThenBy(x=>x.Id).ToArray();
+    }
+    private async Task<CustomerAccountRow[]> LoadAccountRowsAsync(Guid branch,IQueryable<AccountProjection> query,CancellationToken ct)
+    {
+        RetailOperations.Check(await query.CountAsync(ct)<=20000,"Customer ledger exceeds 20,000 matching accounts. Narrow the customer search.");
+        return await EnrichOriginsAsync(branch,await AccountRowsAsync(await query.ToArrayAsync(ct),ct),ct);
+    }
+    public async Task<object> DashboardAsync(Guid branch,DateOnly? from,DateOnly? to,CancellationToken ct)
+    {
+        await r.BranchAsync(branch,"reports.view",ct);var business=await r.Db.Businesses.SingleAsync(ct);var today=DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,TimeZoneInfo.FindSystemTimeZoneById(business.TimeZone)).Date);var start=from??today;var end=to??today;RetailOperations.Check(start<=end,"Invalid report period.");
+        var sales=r.Db.Set<Sale>().Where(x=>x.BranchId==branch && x.Status!="Draft" && x.BusinessDate>=start && x.BusinessDate<=end);
+        var notes=r.Db.Set<SaleReturn>().Where(x=>r.Db.Set<Sale>().Any(s=>s.Id==x.SaleId && s.BranchId==branch) && x.BusinessDate>=start && x.BusinessDate<=end);
+        var creditIds=notes.Select(x=>x.Id);var returnedLines=r.Db.Set<SaleReturnItem>().Where(x=>creditIds.Contains(x.SaleReturnId));
+        var gross=await sales.SumAsync(x=>x.Total,ct);var credits=await notes.SumAsync(x=>x.Credit,ct);var revenue=await sales.SumAsync(x=>x.Taxable,ct)-await returnedLines.SumAsync(x=>x.Taxable,ct);
+        var cost=await sales.SumAsync(x=>x.Cost,ct)-await returnedLines.SumAsync(x=>x.Cost,ct);
+        var payments=r.Db.Set<Payment>().Where(x=>x.BranchId==branch && x.BusinessDate>=start && x.BusinessDate<=end);
+        var inAmount=await payments.Where(x=>x.Direction=="In").SumAsync(x=>x.Amount,ct);var outAmount=await payments.Where(x=>x.Direction=="Out").SumAsync(x=>x.Amount,ct);
+        var expenses=await r.Db.Set<Expense>().Where(x=>x.BranchId==branch && x.BusinessDate>=start && x.BusinessDate<=end).SumAsync(x=>x.ReversesExpenseId==null?x.Amount:-x.Amount,ct);
+        var balances=await (from e in r.Db.Set<LedgerEntry>() join p in r.Db.Set<Party>() on e.PartyId equals p.Id where e.BranchId==branch group new{e,p} by new{e.PartyId,p.Kind} into g select new{g.Key.Kind,Amount=g.Sum(x=>x.e.Debit-x.e.Credit)}).ToArrayAsync(ct);
+        decimal? stockValue=null,stockPurchaseValue=null;
+        if(r.Can("inventory.cost.view"))
+        {
+            var units=await r.Db.Set<StockUnit>().AsNoTracking().Where(x=>x.BranchId==branch&&x.Status==DeviceStatus.InStock).ToArrayAsync(ct);
+            var layers=await r.Db.Set<StockCostLayer>().AsNoTracking().Where(x=>x.BranchId==branch&&x.RemainingQuantity>0).ToArrayAsync(ct);
+            stockValue=units.Sum(x=>x.Cost)+layers.Sum(x=>x.RemainingQuantity*x.UnitCost);
+            stockPurchaseValue=(await valuation.UnitsAsync(units,ct)).Values.Sum()+(await valuation.QuantitiesAsync(layers,ct)).Values.Sum();
+        }
+        var methods=await payments.GroupBy(x=>x.Method).Select(g=>new{method=g.Key,received=g.Where(x=>x.Direction=="In").Sum(x=>x.Amount),paid=g.Where(x=>x.Direction=="Out").Sum(x=>x.Amount)}).ToArrayAsync(ct);
+        var financeAssigned=await r.Db.Set<LedgerEntry>().Where(x=>x.BranchId==branch&&(x.Kind=="FinanceAssigned"||x.Kind=="FinanceReturnReversal")).SumAsync(x=>x.Credit-x.Debit,ct);
+        return new{from=start,to=end,grossSales=gross,creditNotes=credits,netSales=gross-credits,revenue,paymentsReceived=inAmount,paymentsPaid=outAmount,cashFlow=inAmount-outAmount-expenses,expenses,customerOutstanding=balances.Where(x=>x.Kind==PartyKind.Customer && x.Amount>0).Sum(x=>x.Amount),customerCredit=balances.Where(x=>x.Kind==PartyKind.Customer && x.Amount<0).Sum(x=>-x.Amount),financeAssigned,supplierPayable=balances.Where(x=>x.Kind==PartyKind.Supplier && x.Amount<0).Sum(x=>-x.Amount),supplierReceivable=balances.Where(x=>x.Kind==PartyKind.Supplier && x.Amount>0).Sum(x=>x.Amount),stockValue,stockPurchaseValue,grossProfit=r.Can("profit.view")?(decimal?)(revenue-cost):null,estimatedOperatingProfit=r.Can("profit.view")?(decimal?)(revenue-cost-expenses):null,stockDevices=await r.Db.Set<StockUnit>().CountAsync(x=>x.BranchId==branch && x.Status==DeviceStatus.InStock,ct),methods};
+    }
+    public async Task<object> AccountsAsync(Guid branch,int page,int size,string? search,CancellationToken ct,string? filter=null,DateOnly? originalFrom=null,DateOnly? originalTo=null,decimal? amountMin=null,decimal? amountMax=null,string? sortBy=null,string? sortDirection=null)
+    {
+        await r.BranchAsync(branch,"customers.credit.view",ct);await using var snapshot=await r.Db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);RetailOperations.Page(page,size);
+        RetailOperations.Check(amountMin is null || amountMin>=0,"Minimum amount must be nonnegative.");RetailOperations.Check(amountMax is null || amountMax>=0,"Maximum amount must be nonnegative.");RetailOperations.Check(amountMin is null || amountMax is null || amountMin<=amountMax,"Minimum amount cannot exceed maximum amount.");
+        var q=AccountQuery(branch,search,filter,await r.TodayAsync(ct),amountMin:amountMin,amountMax:amountMax).Where(x=>x.TradeBalance+x.IndependentBalance!=0);
+        var rows=FilterAndSort(await LoadAccountRowsAsync(branch,q,ct),originalFrom,originalTo,sortBy,sortDirection);
+        return new{items=rows.Skip((page-1)*size).Take(size).ToArray(),page,pageSize=size,totalItems=rows.Length};
+    }
+    public async Task<CustomerAccountRow> AccountAsync(Guid branch,Guid customerId,CancellationToken ct)
+    {
+        await r.BranchAsync(branch,"customers.credit.view",ct);await using var snapshot=await r.Db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+        var account=await AccountQuery(branch,null,null,await r.TodayAsync(ct)).SingleOrDefaultAsync(x=>x.Id==customerId,ct)
+            ??throw new Invora.Domain.Common.DomainException("NOT_FOUND","Customer account not found.");
+        return (await EnrichOriginsAsync(branch,await AccountRowsAsync([account],ct),ct))[0];
+    }
+    public async Task<object> AccountSummaryAsync(Guid branch,string? search,string? filter,DateOnly? originalFrom,DateOnly? originalTo,CancellationToken ct,decimal? amountMin=null,decimal? amountMax=null)
+    {
+        await r.BranchAsync(branch,"customers.credit.view",ct);await using var snapshot=await r.Db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+        RetailOperations.Check(originalFrom is null || originalTo is null || originalFrom<=originalTo,"From date must be on or before To date.");
+        RetailOperations.Check(amountMin is null || amountMin>=0,"Minimum amount must be nonnegative.");
+        RetailOperations.Check(amountMax is null || amountMax>=0,"Maximum amount must be nonnegative.");
+        RetailOperations.Check(amountMin is null || amountMax is null || amountMin<=amountMax,"Minimum amount cannot exceed maximum amount.");
+        var query=AccountQuery(branch,search,filter,await r.TodayAsync(ct),amountMin:amountMin,amountMax:amountMax).Where(x=>x.TradeBalance+x.IndependentBalance!=0);
+        var rows=FilterAndSort(await LoadAccountRowsAsync(branch,query,ct),originalFrom,originalTo,null,null);
+        return new{accounts=rows.Length,collectAccounts=rows.Count(x=>x.NetBalance>0),creditAccounts=rows.Count(x=>x.NetBalance<0),lenaHai=rows.Sum(x=>x.LenaHai),denaHai=rows.Sum(x=>x.DenaHai)};
+    }
+    public async Task<object> AccountReminderAsync(Guid branch,Guid customerId,CancellationToken ct)
+    {
+        await r.BranchAsync(branch,"customers.credit.view",ct);
+        await CustomerSafetyService.EnsureCanContactAsync(r,customerId,ct);
+        var account=await AccountAsync(branch,customerId,ct);
+        RetailOperations.Check(account.LenaHai>0,"There is no money to collect from this customer.");
+        var business=await r.Db.Businesses.SingleAsync(ct);var settings=await r.SettingsAsync(ct);
+        var message=$"Hello {account.Name} Ji,\n\nThis is a payment reminder from {business.TradeName}. Your current balance due is INR {account.LenaHai.ToString("N2",System.Globalization.CultureInfo.GetCultureInfo("en-IN"))}.";
+        if(account.PromiseDate is DateOnly promise)message+=$" Your promised payment date is {promise:dd MMM yyyy}.";
+        message+=$"\n\nPlease pay as promised to keep your shop account in good standing and avoid becoming a defaulter in our shop records. If you need more time, please call us to agree a new payment date.\n\nThank you,\n{business.TradeName}\n{settings.Phone}";
+        return new{phone=account.Phone,message};
+    }
+    public async Task<CustomerRegisterReport> CustomerRegisterReportAsync(Guid branch,string? search,string? filter,CancellationToken ct,DateOnly? originalFrom=null,DateOnly? originalTo=null,decimal? amountMin=null,decimal? amountMax=null,string? sortBy=null,string? sortDirection=null)
+    {
+        await r.BranchAsync(branch,"customers.credit.view",ct);await r.BranchAsync(branch,"reports.export",ct);
+        await using var snapshot=await r.Db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+        RetailOperations.Check(amountMin is null || amountMin>=0,"Minimum amount must be nonnegative.");RetailOperations.Check(amountMax is null || amountMax>=0,"Maximum amount must be nonnegative.");RetailOperations.Check(amountMin is null || amountMax is null || amountMin<=amountMax,"Minimum amount cannot exceed maximum amount.");
+        var today=await r.TodayAsync(ct);var q=AccountQuery(branch,search,filter,today,originalFrom,originalTo,amountMin,amountMax).Where(x=>x.TradeBalance+x.IndependentBalance!=0);
+        RetailOperations.Check(await q.CountAsync(ct)<=20000,"Customer register exceeds 20,000 accounts. Narrow the customer search before exporting.");
+        var desc=string.Equals(sortDirection,"desc",StringComparison.OrdinalIgnoreCase);IQueryable<AccountProjection> ordered=sortBy?.ToLowerInvariant() switch {"originaldate" or "date"=>desc?q.OrderByDescending(x=>x.OriginalDate??DateOnly.MaxValue).ThenBy(x=>x.Name).ThenBy(x=>x.Id):q.OrderBy(x=>x.OriginalDate??DateOnly.MaxValue).ThenBy(x=>x.Name).ThenBy(x=>x.Id),"amount"=>desc?q.OrderByDescending(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)).ThenBy(x=>x.Name).ThenBy(x=>x.Id):q.OrderBy(x=>Math.Abs(x.TradeBalance+x.IndependentBalance)).ThenBy(x=>x.Name).ThenBy(x=>x.Id),_=>q.OrderBy(x=>x.Name).ThenBy(x=>x.Id)};
+        var accounts=await AccountRowsAsync(await ordered.ToArrayAsync(ct),ct);
+        var rows=FilterAndSort(await EnrichOriginsAsync(branch,accounts,ct),originalFrom,originalTo,sortBy,sortDirection);
         var business=await r.Db.Businesses.AsNoTracking().SingleAsync(ct);var shopBranch=await r.Db.Branches.AsNoTracking().SingleAsync(x=>x.Id==branch,ct);
         return new CustomerRegisterReport(business.TradeName,shopBranch.Name,today,DateTimeOffset.UtcNow,rows);
     }
@@ -163,5 +211,5 @@ public sealed class ReportService(RetailOperations r,InventoryValuationService v
         var aging=new[]{new{label="0–30 days",devices=ages.Count(x=>x<=30)},new{label="31–60 days",devices=ages.Count(x=>x>30&&x<=60)},new{label="61–90 days",devices=ages.Count(x=>x>60&&x<=90)},new{label="90+ days",devices=ages.Count(x=>x>90)}};
         var inTransit=await r.Db.Set<StockUnit>().CountAsync(x=>x.BranchId==branch&&x.Status==DeviceStatus.InTransit,ct);var quantityStock=await r.Db.Set<StockBalance>().Where(x=>x.BranchId==branch).SumAsync(x=>x.Quantity,ct);return new{daily,topProducts,aging,inTransit,quantityStock,availableDevices=received.Length};
     }
-    public async Task<object> AuditAsync(int page,int size,CancellationToken ct){await r.PermissionAsync("audit.view",ct);RetailOperations.Page(page,size);var owner=await r.Db.StaffUsers.AnyAsync(x=>x.Id==r.Actor && x.IsOwner,ct);var branches=await r.Db.StaffBranches.Where(x=>x.UserId==r.Actor).Select(x=>x.BranchId).ToArrayAsync(ct);var detailsAllowed=r.Can("inventory.cost.view");var q=r.Db.AccessAudits.AsNoTracking().Where(x=>owner || x.BranchIds.Length>0 && x.BranchIds.All(b=>branches.Contains(b)));return new{items=await q.OrderByDescending(x=>x.CreatedAtUtc).ThenBy(x=>x.Id).Skip((page-1)*size).Take(size).Select(x=>new{x.Id,x.ActorId,x.Action,x.ResourceId,x.BranchIds,x.CreatedAtUtc,detailsJson=detailsAllowed?x.DetailsJson:"{}"}).ToArrayAsync(ct),page,pageSize=size,totalItems=await q.LongCountAsync(ct)};}
+    public async Task<object> AuditAsync(int page,int size,CancellationToken ct){await r.PermissionAsync("audit.view",ct);RetailOperations.Page(page,size);var owner=await r.Db.StaffUsers.AnyAsync(x=>x.Id==r.Actor && x.IsOwner,ct);var branches=await r.Db.StaffBranches.Where(x=>x.UserId==r.Actor).Select(x=>x.BranchId).ToArrayAsync(ct);var detailsAllowed=r.Can("inventory.cost.view");var q=r.Db.AccessAudits.AsNoTracking().Where(x=>owner || x.BranchIds.Length>0 && x.BranchIds.All(b=>branches.Contains(b)));return new{items=await q.OrderByDescending(x=>x.CreatedAtUtc).ThenBy(x=>x.Id).Skip((page-1)*size).Take(size).Select(x=>new{x.Id,x.ActorId,actorName=r.Db.StaffUsers.Where(u=>u.Id==x.ActorId).Select(u=>u.DisplayName).FirstOrDefault(),x.Action,x.ResourceId,x.BranchIds,x.CreatedAtUtc,detailsJson=detailsAllowed?x.DetailsJson:"{}"}).ToArrayAsync(ct),page,pageSize=size,totalItems=await q.LongCountAsync(ct)};}
 }

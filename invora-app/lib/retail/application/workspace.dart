@@ -1,0 +1,235 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../domain/records.dart';
+import '../domain/gateway.dart';
+import '../../inovra/domain/shop_models.dart' show newCommandId;
+
+class Workspace extends ChangeNotifier {
+  final RetailGateway api;
+  Record business = const Record({}),
+      billing = const Record({}),
+      license = const Record({});
+  List<Record> branches = [],
+      states = [],
+      categories = [],
+      brands = [],
+      taxes = [];
+  String branchId = '';
+  bool loading = true, closed = false;
+  String? error;
+  int revision = 0, refreshRevision = 0;
+  final DateTime Function() clock;
+  DateTime? _lastRevalidation;
+  Workspace(this.api, {DateTime Function()? clock})
+    : clock = clock ?? DateTime.now;
+  void revalidate({bool force = false}) {
+    if (closed || loading || error != null) return;
+    final now = clock();
+    if (!force &&
+        _lastRevalidation != null &&
+        now.difference(_lastRevalidation!) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastRevalidation = now;
+    refreshRevision++;
+    unawaited(refreshLicense());
+    notifyListeners();
+  }
+
+  RetailUser get user => api.user!;
+  bool can(String code) => api.user?.can(code) == true;
+  String get branchName =>
+      branches.where((b) => b.id == branchId).firstOrNull?.name ??
+      'Select branch';
+  Json query([Json extra = const {}]) => {'branchId': branchId, ...extra};
+  Future<void> load() async {
+    loading = true;
+    error = null;
+    notifyListeners();
+    try {
+      final values = jsonOf(await api.get('/workspace/bootstrap'));
+      if (closed) return;
+      business = Record(jsonOf(values['business']));
+      license = Record(jsonOf(values['license']));
+      branches = recordsOf(values['branches']);
+      billing = Record(jsonOf(values['billing']));
+      states = recordsOf(values['states']);
+      if (branches.isEmpty) {
+        throw const RetailFailure(
+          'Your account has no active branch. Ask the owner to enable branch access.',
+        );
+      }
+      if (!branches.any((b) => b.id == branchId)) branchId = branches.first.id;
+      _lastRevalidation = clock();
+    } catch (e) {
+      error = failureMessage(e);
+    } finally {
+      loading = false;
+      if (!closed) notifyListeners();
+    }
+  }
+
+  void setLicense(Record value) {
+    if (closed) return;
+    license = value;
+    notifyListeners();
+  }
+
+  Future<void> refreshLicense() async {
+    try {
+      final value = Record(jsonOf(await api.get('/licensing/status')));
+      if (!closed) setLicense(value);
+    } catch (_) {
+      /* A failed status refresh never grants access; the server checks each write. */
+    }
+  }
+
+  Future<void>? _catalogLoading;
+  Future<void> catalog({bool force = false}) async {
+    if (_catalogLoading != null) {
+      if (!force) return _catalogLoading;
+      await _catalogLoading;
+      return catalog(force: true);
+    }
+    final request = _loadCatalog(force: force);
+    _catalogLoading = request;
+    try {
+      await request;
+    } finally {
+      if (identical(_catalogLoading, request)) _catalogLoading = null;
+    }
+  }
+
+  Future<void> _loadCatalog({bool force = false}) async {
+    if (categories.isNotEmpty && taxes.isNotEmpty && !force) return;
+    final result = jsonOf(await api.get('/catalog/lookups'));
+    if (closed) return;
+    categories = recordsOf(result['categories']);
+    brands = (result['brands'] as List? ?? [])
+        .map((e) => e is String ? Record({'name': e}) : Record(jsonOf(e)))
+        .toList();
+    taxes = recordsOf(result['taxes']);
+    notifyListeners();
+  }
+
+  void selectBranch(String id) {
+    if (branches.any((b) => b.id == id)) {
+      branchId = id;
+      changed();
+    }
+  }
+
+  void changed() {
+    revision++;
+    if (!closed) notifyListeners();
+  }
+
+  Future<Record> detail(
+    String path, {
+    bool scoped = true,
+    Json extra = const {},
+  }) async =>
+      Record(jsonOf(await api.get(path, query: scoped ? query(extra) : extra)));
+  Future<Object?> command(
+    String path,
+    Json payload, {
+    String? key,
+    String method = 'POST',
+  }) async {
+    final result = await api.send(
+      path,
+      payload,
+      key: key ?? newCommandId(),
+      method: method,
+    );
+    changed();
+    return result;
+  }
+
+  @override
+  void dispose() {
+    closed = true;
+    super.dispose();
+  }
+}
+
+String failureMessage(Object error) {
+  if (error is RetailFailure) {
+    return [error.message, ...error.fields.values].join('\n');
+  }
+  if (error is FormatException) return error.message;
+  return 'Could not complete this action. Please retry. If the result is uncertain, check Pending actions before creating another entry.';
+}
+
+/// Query generation prevents a slow old search from replacing a newer result.
+class ListModel extends ChangeNotifier {
+  final Workspace workspace;
+  final String path;
+  Json filters;
+  PageResult data = const PageResult([], 1, 20, 0);
+  int page = 1, size = 20, _generation = 0;
+  bool loading = true, _closed = false, hasLoaded = false;
+  DateTime? lastLoadedAt;
+  Future<void> lastLoad = Future.value();
+  String? error;
+  Timer? _search;
+  ListModel(this.workspace, this.path, {this.filters = const {}});
+  Future<void> load() => lastLoad = _load();
+  Future<void> _load() async {
+    final generation = ++_generation;
+    loading = true;
+    error = null;
+    if (!_closed) notifyListeners();
+    try {
+      final result = await workspace.api.get(
+        path,
+        query: workspace.query({...filters, 'page': page, 'pageSize': size}),
+      );
+      if (_closed || generation != _generation) return;
+      data = PageResult.from(result);
+      hasLoaded = true;
+      lastLoadedAt = DateTime.now();
+    } catch (e) {
+      if (!_closed && generation == _generation) error = failureMessage(e);
+    } finally {
+      if (!_closed && generation == _generation) {
+        loading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  void search(String value) {
+    _search?.cancel();
+    _search = Timer(const Duration(milliseconds: 300), () {
+      setFilter('search', value);
+    });
+  }
+
+  void setFilter(String key, Object? value) {
+    filters = {...filters, key: value};
+    page = 1;
+    load();
+  }
+
+  void paginate(int value) {
+    page = value;
+    load();
+  }
+
+  void pageSize(int value) {
+    size = value;
+    page = 1;
+    load();
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    _generation++;
+    _search?.cancel();
+    super.dispose();
+  }
+}

@@ -1,0 +1,5 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/inovra_pine"/>
+    <foreground android:drawable="@drawable/inovra_foreground"/>
+    <monochrome android:drawable="@drawable/invora_monochrome"/>
+</adaptive-icon>

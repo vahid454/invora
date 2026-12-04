@@ -1,5 +1,13 @@
 # Invora
 
+**Current release: Invora 3.4.1.** See [what changed](docs/invora-3.4-release.md).
+
+**Current Android + web app:** `invora-app` (Flutter), `invora-cloud` (Firebase Auth, Functions and Firestore). Open https://smartplaza-12656.web.app and use your verified shop email/password. No Docker or shop-server URL is needed.
+
+Build both clients with `python3 scripts/build-invora-app.py all`. Read [the current deployment, storage and recovery guide](docs/firebase-saas.md) before onboarding a shop.
+
+## Legacy desktop application (reference)
+
 Inventory. Billing. Business. Simplified.
 
 A retail workspace for mobile/electronics stores: **one business per PostgreSQL database, multiple branches**. .NET 10 API, Angular 22 UI, PostgreSQL 18, and free MIT-licensed PDFsharp/MigraDoc invoice generation.

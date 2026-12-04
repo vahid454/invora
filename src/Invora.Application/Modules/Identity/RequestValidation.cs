@@ -41,3 +41,13 @@ public sealed class ChangePasswordValidator : AbstractValidator<ChangePasswordRe
         RuleFor(x => x.NewPassword).NotEmpty().MinimumLength(12).MaximumLength(128);
     }
 }
+
+public sealed class MobileRefreshValidator : AbstractValidator<MobileRefreshRequest>
+{
+    public MobileRefreshValidator() { RuleFor(x => x.RefreshToken).NotEmpty().MaximumLength(4096); }
+}
+
+public sealed class MobileLogoutValidator : AbstractValidator<MobileLogoutRequest>
+{
+    public MobileLogoutValidator() { RuleFor(x => x.RefreshToken).NotEmpty().MaximumLength(4096); }
+}

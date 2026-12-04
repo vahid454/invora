@@ -1,0 +1,19 @@
+{
+  "name": "Invora",
+  "short_name": "Invora",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#123E43",
+  "theme_color": "#123E43",
+  "description": "Billing, inventory and LenDen, together.",
+  "orientation": "any",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "invora.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

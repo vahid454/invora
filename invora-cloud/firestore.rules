@@ -1,0 +1,13 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function verified() { return request.auth != null && request.auth.token.email_verified == true; }
+    function member(shop) { return verified() && exists(/databases/$(database)/documents/shops/$(shop)/members/$(request.auth.uid)) && get(/databases/$(database)/documents/shops/$(shop)/members/$(request.auth.uid)).data.isActive == true && (get(/databases/$(database)/documents/shops/$(shop)/members/$(request.auth.uid)).data.get('accessExpiresAtMillis', null) == null || request.time.toMillis() < get(/databases/$(database)/documents/shops/$(shop)/members/$(request.auth.uid)).data.accessExpiresAtMillis); }
+    // All writes use authenticated, tenant-scoped server transactions. No client
+    // can grant roles, rewrite a balance, post a sale, or erase audit records.
+    match /profiles/{uid} { allow get: if verified() && request.auth.uid == uid; allow list, write: if false; }
+    match /shops/{shop}/members/{uid} { allow get: if member(shop) && request.auth.uid == uid; allow list, write: if false; }
+    match /shops/{shop}/publicStatus/{id} { allow read: if member(shop); allow write: if false; }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

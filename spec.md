@@ -1,3 +1,5 @@
+> Invora 3.0.1 uses the current Flutter/Firebase application. See [the Firebase release and recovery guide](docs/firebase-saas.md). The legacy desktop sections below do not describe the current cloud runtime.
+
 # Invora product and correction specification
 
 Agreed scope: 7 October 2026. Invora serves a mobile/electronics shop owner, co-owner and authorized staff. One business owns each PostgreSQL database; branches share that business. The application uses .NET 10, Angular and PostgreSQL, with free PDF generation. This document describes the intended behavior; verification results live in `docs/testing.md`.

@@ -23,6 +23,11 @@ public static class IdentityEndpoints
     {
         ctx.Response.Cookies.Append(CookieName, result.RefreshToken, Cookie(env)); ctx.Response.Headers.CacheControl = "no-store"; return Results.Ok(result.Response);
     }
+    private static IResult MobileSession(HttpContext ctx, SessionResult result)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new MobileSessionView(result.Response.AccessToken, result.Response.ExpiresAtUtc, result.Response.User, result.RefreshToken));
+    }
     public static void MapIdentityEndpoints(this WebApplication app)
     {
         var auth = app.MapGroup("/api/v1/auth").AddEndpointFilter<ValidationFilter>();
@@ -33,6 +38,9 @@ public static class IdentityEndpoints
             return Session(ctx, await service.SetupAsync(request, ct), env);
         }).RequireRateLimiting("auth");
         auth.MapPost("/login", async (LoginRequest request, HttpContext ctx, IIdentityService service, IHostEnvironment env, CancellationToken ct) => Session(ctx, await service.LoginAsync(request, ct), env)).RequireRateLimiting("auth");
+        auth.MapPost("/mobile/login", async (LoginRequest request, HttpContext ctx, IIdentityService service, CancellationToken ct) => MobileSession(ctx, await service.LoginAsync(request, ct))).RequireRateLimiting("auth");
+        auth.MapPost("/mobile/refresh", async (MobileRefreshRequest request, HttpContext ctx, IIdentityService service, CancellationToken ct) => MobileSession(ctx, await service.RefreshAsync(request.RefreshToken, ct))).RequireRateLimiting("session");
+        auth.MapPost("/mobile/logout", async (MobileLogoutRequest request, IIdentityService service, CancellationToken ct) => { await service.LogoutAsync(request.RefreshToken, ct); return Results.NoContent(); }).RequireRateLimiting("session");
         auth.MapPost("/refresh", async (HttpContext ctx, IIdentityService service, IOptions<AuthOptions> options, IHostEnvironment env, CancellationToken ct) =>
         {
             if (BrowserGuard(ctx, options.Value) is not Microsoft.AspNetCore.Http.HttpResults.NoContent) return BrowserGuard(ctx, options.Value);

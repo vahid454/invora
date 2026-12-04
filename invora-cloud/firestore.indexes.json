@@ -1,0 +1,7 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "commands", "fieldPath": "response", "indexes": [] },
+    { "collectionGroup": "outbox", "fieldPath": "snapshot", "indexes": [] }
+  ]
+}

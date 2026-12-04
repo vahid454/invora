@@ -12,7 +12,7 @@ public sealed record SaleRequest(Guid BranchId, Guid CustomerId, DateOnly Busine
 public sealed record AllocationRequest(Guid? SaleId, Guid? PurchaseId, decimal Amount, Guid? ExistingDueId = null);
 public sealed record PaymentRequest(Guid BranchId, Guid PartyId, decimal Amount, int Method, DateOnly BusinessDate, string Reference, string Note, AllocationRequest[] Allocations, bool Refund = false, Guid? InvoiceId = null, bool AutoAllocate = false, Guid? ExistingDueId = null);
 public sealed record ReturnLineRequest(Guid SaleItemId, int Quantity, string Disposition);
-public sealed record ReturnRequest(string Reason, DateOnly BusinessDate, ReturnLineRequest[] Items, bool Cancel = false);
+public sealed record ReturnRequest(string Reason, DateOnly BusinessDate, ReturnLineRequest[] Items, bool Cancel = false, PaymentComponent? Refund = null);
 public sealed record ReasonRequest(string Reason);
 public sealed record TransferLineRequest(Guid ProductVariantId, int Quantity, Guid? StockUnitId = null);
 public sealed record TransferRequest(Guid FromBranchId, Guid ToBranchId, string Note, TransferLineRequest[] Items);
@@ -48,7 +48,7 @@ public sealed record CategoryRequest(string Name, bool RequiresImei = false, str
 public sealed record CategoryView(string Name, bool RequiresImei, string Group);
 
 public sealed record OldDeviceDetails(string Name, string Brand = "", string Ram = "", string Storage = "", string Color = "");
-public sealed record ProductPurchaseRequest(ProductRequest Product, int Quantity, decimal UnitCost, DeviceStockLine[]? DeviceStock = null);
+public sealed record ProductPurchaseRequest(ProductRequest Product, int Quantity, decimal UnitCost, DeviceStockLine[]? DeviceStock = null, Guid? ExistingProductVariantId = null);
 public sealed record PreparedPurchaseLine(ProductView Product, int Quantity, decimal UnitCost, DeviceCapture[] Devices);
 public sealed record FollowUpRequest(Guid BranchId, Guid CustomerId, string Kind, string Note, DateOnly? PromiseDate = null, DateOnly? NextContactDate = null, decimal? Amount = null, Guid? SaleId = null, Guid? ExistingDueId = null);
 public sealed record StatementRow(DateOnly Date, string Kind, string Note, decimal Debit, decimal Credit, decimal RunningBalance);

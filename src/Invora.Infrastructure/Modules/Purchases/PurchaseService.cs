@@ -40,6 +40,13 @@ public sealed class PurchaseService(RetailOperations r,CatalogService catalog,St
     {
         await r.BranchAsync(branch,"purchase.view",ct);RetailOperations.Page(page,size);var q=r.Db.Set<Purchase>().AsNoTracking().Where(x=>x.BranchId==branch);if(!string.IsNullOrWhiteSpace(search)){var term=search.ToUpperInvariant();q=q.Where(x=>x.Number.Contains(term) || x.SupplierInvoice.Contains(term) || r.Db.Set<Party>().Any(p=>p.Id==x.SupplierId && (p.Name.ToUpper().Contains(term)||p.Phone.Contains(term))));}return new(await q.OrderByDescending(x=>x.CreatedAtUtc).ThenBy(x=>x.Id).Skip((page-1)*size).Take(size).Select(x=>new DocumentView(x.Id,x.Number,x.Status,x.Total,x.SupplierId)).ToArrayAsync(ct),page,size,await q.LongCountAsync(ct));
     }
+    public async Task<PurchaseRequest> DraftRequestAsync(Guid id,CancellationToken ct)
+    {
+        var purchase=await r.Db.Set<Purchase>().AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new DomainException("NOT_FOUND","Purchase not found.");
+        await r.BranchAsync(purchase.BranchId,"purchase.view",ct);await r.PermissionAsync("inventory.cost.view",ct);
+        RetailOperations.Check(purchase.Status=="Draft","This purchase is already posted.");
+        return RetailOperations.Read<PurchaseRequest>(purchase.RequestJson);
+    }
     public async Task<object> DetailAsync(Guid id,CancellationToken ct)
     {
         var p=await r.Db.Set<Purchase>().AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new DomainException("NOT_FOUND","Purchase not found.");await r.BranchAsync(p.BranchId,"purchase.view",ct);await r.PermissionAsync("inventory.cost.view",ct);

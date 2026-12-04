@@ -1,3 +1,5 @@
+> Current Firebase release: see [the Firebase data and recovery guide](firebase-saas.md) and [Invora 3.3 repair-photo, permission and recovery limits](invora-3.3-release.md). [Invora 3.4.1](invora-3.4-release.md) adds batch/device metadata and audited catalog corrections to the same Firestore and encrypted-backup architecture. The PostgreSQL/Docker details below apply to the retained legacy desktop app, not Invora 3.x.
+
 # Where Invora saves data and how it is protected
 
 Invora stores one business in a PostgreSQL database, with branches inside it. In the local Windows/Mac installation the records stay on that computer. Invora does not automatically upload the shop database to a vendor cloud, synchronize computers, or send customer messages. WhatsApp/SMS buttons prepare a message that an operator chooses to send.
@@ -84,3 +86,33 @@ A fresh post-clean encrypted backup was uploaded by the 9 PM LaunchAgent's manua
 Mac uses a persistent WebKit website profile; Windows uses `%LOCALAPPDATA%\Invora Desktop\WebView2`. These profiles hold session cookies/cache, not the primary stock/accounting database. Access tokens remain in application memory; refresh cookies still use the existing session controls. Sign out on a shared computer, use separate OS accounts, and protect the disk. The window itself does not add database encryption. It accepts only the configured local origin, has no JavaScript-to-native file bridge, and opens approved external links in the system browser. Downloaded invoices, CSVs and item labels are ordinary local files protected by the chosen folder's permissions.
 
 Item QR codes contain only a typed, permanent stock-unit or product ID. Model and identity text is printed on the sticker, so anyone holding the item can read it. No customer data, credentials, purchase cost or selling price is encoded. QR lookup requires an authenticated user with inventory permission and authorized branch access. Copying a sticker does not create stock or permit a second sale of a sold unit. Labels are generated locally; no external QR service receives identifiers. Preserve the database during restore/migration so existing labels continue to resolve.
+
+
+## 29 November 2026 · reviewed source-register replacement
+
+See [Invora 3.5 release evidence](invora-3.5-release.md). The requested pilot-shop replacement was preceded by an encrypted, SHA-256 verified archive on this Mac, private GCS and Backblaze. Login, shop setup and audit/idempotency safeguards were retained. The source Google workbook was read only and is different from the app's reporting workbook.
+
+The import preserves original dates and source evidence while posting only the remaining source debt as the opening balance. Historical receipt evidence is not counted as new cash. Two distinct source customers sharing a number remain separate. Missing numbers and source review notes require human correction; they are never guessed.
+
+The tenant maintenance gate prevents users posting while an operator performs a reviewed replacement. Backups and Sheets remain derived copies; neither can silently overwrite Firestore. Restoration is still an operator procedure into an empty, isolated target first, followed by reconciliation. A backup cannot guarantee zero data loss between snapshots; live Firestore/PITR and nightly copies serve different recovery needs.
+
+## Invora 3.9 operational records and form drafts
+
+Cloud daily closings, their previous versions and finance settlements are covered by the same shop-scoped Firestore authority, encrypted snapshots and reporting mirror. Restoring them into an isolated emulator is covered by integration tests. Temporary read-only support has server-enforced expiry and cannot post financial changes, even with a forged write permission.
+
+Unfinished sale/stock forms use account-, backend- and branch-scoped protected local storage; they are not another primary database or a cloud backup. They require explicit restoration and fresh server validation before posting. Deleting local browser/device storage can remove these unfinished drafts, while posted cloud records remain. See [Invora 3.9 release and recovery limits](invora-3.9-release.md).
+
+
+## Invora 3.10 collection privacy and recovery
+
+Customer profile responses omit balances and collection notes when `customers.credit.view` is absent, and skip those financial reads. Follow-up writes require customer-management and credit-view permission. Next-contact dates/outcomes remain shop- and branch-scoped Firestore records and are included in existing encrypted backups; an isolated restore drill verifies them. Google Sheets receives these fields as a one-way reporting mirror. No new database, cloud service, retention policy or permission is introduced. See [Invora 3.10 release](invora-3.10-release.md).
+
+
+## Invora 3.11 license records
+
+Software license receipts and manual UPI requests are separate from shop/customer transactions and cannot change LenDen. Only the server writes subscription expiry. The QR reference alone grants no access; an operator verifies bank receipt. License records and review audits join encrypted backups. Expiry preserves authorized reads/exports and backups. No Razorpay secrets are placed in Flutter/web assets; merchant setup remains pending. See [licensing and payment operations](licensing-payments.md).
+
+
+## Complimentary/trial access controls
+
+The free-owner email list is server-only global configuration. It is matched against the active verified Firebase Auth shop owner, never a staff/contact email. Extra trials live in the separate shop subscription trial document and preserve paid expiry; CLI grants have idempotent audit entries and join encrypted backups. App users cannot write exemption/trial fields. See [operator configuration](complimentary-access-and-trials.md).

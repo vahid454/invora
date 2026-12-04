@@ -1,0 +1,12 @@
+.dart_tool/
+build/
+.gradle/
+*.iml
+android/local.properties
+android/key.properties
+android/.gradle/
+**/.DS_Store
+*.jks
+*.keystore
+Keystore/
+.env*

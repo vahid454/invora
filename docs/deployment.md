@@ -1,3 +1,5 @@
+> Current Android/web deployment: [Invora 3.3](invora-3.3-release.md) and [Firebase operating guide](firebase-saas.md). The local Docker/.NET instructions below are retained legacy documentation.
+
 # Deployment and recovery
 
 ## Local full stack
@@ -9,6 +11,11 @@ Windows uses the same containers through `InvoraSetup.exe` and `Start-Invora.cmd
 `python3 scripts/dev.py` generates independent private local secrets only when `.env` is absent. It builds `invora-api:local` and `invora-web:local`, starts PostgreSQL, runs the explicit migration bundle, and serves the workspace at `http://127.0.0.1:8080`. There is no automatic schema migration inside API startup. Local setup is `/setup` with the private bootstrap key; the owner chooses their password.
 
 Container configuration uses .NET SDK 10.0.401/runtime 10.0.12, Node 24.21.0, Nginx 1.30.5 stable and PostgreSQL 18.6. Dependency lockfiles are enforced. The API runs as the .NET nonroot application user. Database and document volumes persist independently of container recreation.
+
+For a phone connecting to this local installation, see [private HTTPS phone access](phone-access.md).
+The optional Tailscale gateway preserves the loopback-only desktop port and uses
+the same database. It requires account enrolment, HTTPS certificate enablement and
+Tailscale on the phone; it does not make the shop computer an always-on cloud host.
 
 ## Production preparation
 

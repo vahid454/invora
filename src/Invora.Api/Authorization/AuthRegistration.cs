@@ -25,6 +25,8 @@ public static class AuthRegistration
         builder.Services.AddScoped<IPasswordHasher<StaffUser>, PasswordHasher<StaffUser>>(); builder.Services.AddScoped<IIdentityService, IdentityService>();
         builder.Services.AddHttpContextAccessor(); builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
         builder.Services.AddScoped<IValidator<ChangePasswordRequest>, ChangePasswordValidator>();
+        builder.Services.AddScoped<IValidator<MobileRefreshRequest>, MobileRefreshValidator>();
+        builder.Services.AddScoped<IValidator<MobileLogoutRequest>, MobileLogoutValidator>();
         builder.Services.AddScoped<IValidator<SetupRequest>, SetupValidator>(); builder.Services.AddScoped<IValidator<LoginRequest>, LoginValidator>(); builder.Services.AddScoped<IValidator<StaffRequest>, StaffValidator>(); builder.Services.AddScoped<IValidator<AccessRequest>, AccessValidator>(); builder.Services.AddScoped<IValidator<BranchRequest>, BranchValidator>(); builder.Services.AddScoped<IValidator<ProfileRequest>, ProfileValidator>();
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(jwt =>
         {

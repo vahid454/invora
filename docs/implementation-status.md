@@ -1,3 +1,5 @@
+> Invora 3.0.1 uses the current Flutter/Firebase application. See [the Firebase release and recovery guide](firebase-saas.md). The legacy desktop sections below do not describe the current cloud runtime.
+
 # Implementation status
 
 Updated 23 October 2026. This replaces the earlier foundation-only status.

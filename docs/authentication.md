@@ -48,6 +48,16 @@ The server validates details, atomically creates the singleton business, first b
 
 Refresh cookie is HttpOnly, SameSite Strict, restricted to `/api/v1/auth`, and Secure except in Development. `POST /auth/refresh` and `/auth/logout` require the exact configured Origin and `X-Invora-CSRF: 1`. No cross-origin CORS policy is enabled. The frontend must coordinate refresh calls: concurrently reusing one refresh credential intentionally triggers replay defense. Browser access JWT stays in memory; do not use localStorage.
 
+### Native mobile sessions
+
+The iOS/Android app uses dedicated native endpoints rather than attempting to read the browser cookie:
+
+- `POST /auth/mobile/login` accepts the same login/password payload and returns the access token, user and a rotated refresh credential.
+- `POST /auth/mobile/refresh` accepts `{ "refreshToken": "…" }` and rotates it. A token replay revokes that session, exactly as the browser flow does.
+- `POST /auth/mobile/logout` accepts the refresh credential and revokes the session.
+
+The mobile app stores the complete mobile session only in iOS Keychain / Android Keystore through Expo SecureStore; it never uses AsyncStorage or a plain preferences file for tokens. These endpoints are rate-limited and return `Cache-Control: no-store`. They are for the signed Invora mobile client over HTTPS, not a replacement for the browser refresh-cookie flow.
+
 `GET /auth/me` returns current user/grants/membership without password hashes or tokens. `POST /auth/change-password` requires a bearer JWT and current/new passwords. Success revokes every session and requires login again. Logout revokes the session even if supplied a previously consumed refresh credential. Staff disable or access changes revoke their sessions immediately. Login failures lock a known account for 15 minutes after five failures. Auth operations have an IP-based limit of 20 requests/minute; configure trusted proxy handling at deployment before using forwarded addresses.
 
 Identity mutations use a PostgreSQL transaction advisory lock to serialize setup, password verification, staff access changes and rotation across API instances. This conservative single-business foundation favors correctness; move to session/user-scoped locks if measured login throughput warrants it. No external I/O occurs while holding the lock.

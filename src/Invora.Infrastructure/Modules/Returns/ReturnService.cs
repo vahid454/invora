@@ -49,6 +49,12 @@ public sealed class ReturnService(RetailOperations r,SalesService sales,StockSer
         if(financeRelease>0)r.Ledger(sale.BranchId,sale.CustomerId,request.BusinessDate,"FinanceReturnReversal",financeRelease,0,sale:saleId,saleReturn:document.Id,note:originalSnapshot.Finance?.Provider??"Finance provider");
         var snapshot=RetailOperations.Read<InvoiceSnapshot>(sale.InvoiceJson);document.InvoiceJson=RetailOperations.Json(snapshot with{Number=document.Number,Date=request.BusinessDate,Lines=invoiceLines.ToArray(),Taxable=invoiceLines.Sum(x=>x.Taxable),Cgst=invoiceLines.Sum(x=>x.Cgst),Sgst=invoiceLines.Sum(x=>x.Sgst),Igst=invoiceLines.Sum(x=>x.Igst),Cess=invoiceLines.Sum(x=>x.Cess),Total=document.Credit,DocumentTitle="CREDIT NOTE",Reference=await r.InvoiceReferenceAsync(sale.BranchId,"CRN",request.BusinessDate,document.Number,ct),IssuedAt=DateTimeOffset.UtcNow,OriginalInvoiceNumber=snapshot.Number,OriginalInvoiceDate=snapshot.Date,Finance=null});
         await r.Db.SaveChangesAsync(ct);var credits=await r.Db.Set<SaleReturn>().Where(x=>x.SaleId==saleId).SumAsync(x=>x.Credit,ct);await payments.ReleaseExcessAsync(saleId,sale.Total-credits-financeAfter,request.Reason,ct);
+        if(request.Refund is { } refund)
+        {
+            RetailOperations.Money(refund.Amount,true);
+            RetailOperations.Check(refund.Amount<=document.Credit-financeRelease,"Refund cannot exceed the customer portion of this return.","REFUND_EXCEEDS_RETURN");
+            await payments.ApplyAsync(new(sale.BranchId,sale.CustomerId,refund.Amount,refund.Method,request.BusinessDate,refund.Reference,"Return "+document.Number+": "+request.Reason,[],Refund:true),ct);
+        }
         var totalReturned=await r.Db.Set<SaleReturnItem>().Where(x=>original.Select(i=>i.Id).Contains(x.SaleItemId)).SumAsync(x=>x.Quantity,ct);sale.Status=request.Cancel?"Cancelled":totalReturned==original.Sum(x=>x.Quantity)?"Returned":"PartiallyReturned";r.Audit(request.Cancel?"SALE_CANCELLED":"SALE_RETURNED",saleId,new{document.Number,document.Credit,request.Reason});return new DocumentView(document.Id,document.Number,sale.Status,document.Credit);
     },ct);
     public async Task<InvoiceSnapshot> InvoiceAsync(Guid id,CancellationToken ct)

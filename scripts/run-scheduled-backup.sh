@@ -5,6 +5,11 @@ umask 077
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
+# The Firebase shop is the current application. Keep its encrypted offsite
+# snapshots on this configured computer; do not back up the retired empty DB.
+if [[ -r "$repo_dir/.private-backups/cloud-runtime/local-backup.json" ]]; then
+  exec python3 "$repo_dir/scripts/pull-invora-cloud-backups.py"
+fi
 config="$repo_dir/.private-backups/backup-schedule.env"
 if [[ ! -r "$config" ]]; then
   echo "Invora backup schedule configuration is missing: $config" >&2

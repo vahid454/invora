@@ -9,28 +9,31 @@ namespace Invora.Infrastructure.Modules.Customers;
 
 public sealed class CollectionService(RetailOperations r)
 {
-    private async Task<CollectionRow[]> RowsAsync(Guid branch,CancellationToken ct)
+    private async Task<CollectionRow[]> RowsAsync(Guid branch,CancellationToken ct,Guid[]? customerIds=null,bool openOnly=false)
     {
         await r.BranchAsync(branch,"customers.credit.view",ct);
         var oldQuery=r.Db.Set<ExistingDue>().AsNoTracking().Where(x=>x.BranchId==branch);
         var salesQuery=r.Db.Set<Sale>().AsNoTracking().Where(x=>x.BranchId==branch&&x.Status!="Draft"&&x.Status!="Cancelled"&&x.Status!="Abandoned");
-        RetailOperations.Check(await oldQuery.CountAsync(ct)+await salesQuery.CountAsync(ct)<=20000,"Collection register exceeds 20,000 documents. Use customer statements until an archived reporting period is configured.");
+        if(customerIds is not null){oldQuery=oldQuery.Where(x=>customerIds.Contains(x.CustomerId));salesQuery=salesQuery.Where(x=>customerIds.Contains(x.CustomerId));}
         var old=await (from d in oldQuery join p in r.Db.Set<Party>() on d.CustomerId equals p.Id
             let cancelled=r.Db.Set<LedgerEntry>().Any(e=>e.ExistingDueId==d.Id&&e.Kind=="OpeningDueReversal")
             let paid=r.Db.Set<PaymentAllocation>().Where(a=>a.ExistingDueId==d.Id).Sum(a=>(decimal?)(a.Amount-(r.Db.Set<AllocationReversal>().Where(v=>v.PaymentAllocationId==a.Id).Sum(v=>(decimal?)v.Amount)??0)))??0
-            select new CollectionRow(d.Id,"existing-due",p.Id,p.Name,p.Phone,p.AlternatePhone,d.Reference,d.Description,d.FinanceReference,d.BusinessDate,d.DueDate,d.Amount,paid,cancelled?0:d.Amount-paid,0,0,cancelled,null,null,"Clear",d.CompanionName,d.CompanionPhone)).ToArrayAsync(ct);
+            where !openOnly || !cancelled && d.Amount-paid>0
+            select new CollectionRow(d.Id,"existing-due",p.Id,p.Name,p.Phone,p.AlternatePhone,d.Reference,d.Description,d.FinanceReference,d.BusinessDate,d.DueDate,d.Amount,paid,cancelled?0:d.Amount-paid,0,0,cancelled,null,null,"Clear",d.CompanionName,d.CompanionPhone)).Take(20001).ToArrayAsync(ct);
         var sales=await (from d in salesQuery join p in r.Db.Set<Party>() on d.CustomerId equals p.Id
             let credit=r.Db.Set<SaleReturn>().Where(a=>a.SaleId==d.Id).Sum(a=>(decimal?)a.Credit)??0
             let paid=r.Db.Set<PaymentAllocation>().Where(a=>a.SaleId==d.Id).Sum(a=>(decimal?)(a.Amount-(r.Db.Set<AllocationReversal>().Where(v=>v.PaymentAllocationId==a.Id).Sum(v=>(decimal?)v.Amount)??0)))??0
             let nonCash=r.Db.Set<SaleNonCashSettlement>().Where(a=>a.SaleId==d.Id).Sum(a=>(decimal?)(a.Amount-(r.Db.Set<NonCashSettlementReversal>().Where(v=>v.SaleNonCashSettlementId==a.Id).Sum(v=>(decimal?)v.Amount)??0)))??0
             let finance=r.Db.Set<LedgerEntry>().Where(e=>e.SaleId==d.Id&&(e.Kind=="FinanceAssigned"||e.Kind=="FinanceReturnReversal")).Sum(e=>(decimal?)(e.Credit-e.Debit))??0
-            select new CollectionRow(d.Id,"invoice",p.Id,p.Name,p.Phone,p.AlternatePhone,d.Number,"Invoice · "+d.Reference,"",d.BusinessDate,d.DueDate,d.Total-credit-finance,paid+nonCash,d.Total-credit-finance-paid-nonCash,0,0,false,null,null,"Clear")).ToArrayAsync(ct);
+            where !openOnly || d.Total-credit-finance-paid-nonCash>0
+            select new CollectionRow(d.Id,"invoice",p.Id,p.Name,p.Phone,p.AlternatePhone,d.Number,"Invoice · "+d.Reference,"",d.BusinessDate,d.DueDate,d.Total-credit-finance,paid+nonCash,d.Total-credit-finance-paid-nonCash,0,0,false,null,null,"Clear")).Take(20001).ToArrayAsync(ct);
+        RetailOperations.Check(old.Length+sales.Length<=20000,"Collection register exceeds 20,000 matching documents. Narrow the customer search or use a customer statement.");
         var all=old.Concat(sales).ToArray();
         var safety=await CustomerSafetyService.StatusesAsync(r.Db,all.Select(x=>x.CustomerId),ct);
-        var balances=await r.Db.Set<LedgerEntry>().Where(x=>x.BranchId==branch&&!x.Kind.StartsWith("LenDen")).GroupBy(x=>x.PartyId).Select(g=>new{Id=g.Key,Amount=g.Sum(x=>x.Debit-x.Credit)}).ToDictionaryAsync(x=>x.Id,x=>x.Amount,ct);
+        var balances=await r.Db.Set<LedgerEntry>().Where(x=>x.BranchId==branch&&(customerIds==null||customerIds.Contains(x.PartyId))&&!x.Kind.StartsWith("LenDen")).GroupBy(x=>x.PartyId).Select(g=>new{Id=g.Key,Amount=g.Sum(x=>x.Debit-x.Credit)}).ToDictionaryAsync(x=>x.Id,x=>x.Amount,ct);
         var totals=all.GroupBy(x=>x.CustomerId).ToDictionary(g=>g.Key,g=>g.Sum(x=>Math.Max(0,x.Outstanding)));
         // Account promises stay separate. Document promises only affect their selected due.
-        var history=await r.Db.Set<PaymentFollowUp>().Where(x=>x.BranchId==branch&&(x.SaleId!=null||x.ExistingDueId!=null)).OrderByDescending(x=>x.CreatedAtUtc).ThenByDescending(x=>x.Id).ToArrayAsync(ct);
+        var history=await r.Db.Set<PaymentFollowUp>().Where(x=>x.BranchId==branch&&(customerIds==null||customerIds.Contains(x.CustomerId))&&(x.SaleId!=null||x.ExistingDueId!=null)).OrderByDescending(x=>x.CreatedAtUtc).ThenByDescending(x=>x.Id).ToArrayAsync(ct);
         var byTarget=history.GroupBy(x=>x.ExistingDueId??x.SaleId!.Value).ToDictionary(g=>g.Key,g=>g.ToArray());
         return all.Select(x=>{
             var entries=byTarget.GetValueOrDefault(x.Id)??[];
@@ -39,8 +42,8 @@ public sealed class CollectionService(RetailOperations r)
             return x with{Outstanding=Math.Max(0,x.Outstanding),AccountBalance=balance,UnallocatedCredit=Math.Max(0,totals[x.CustomerId]-balance),PromiseDate=promise?.PromiseDate,NextContactDate=entries.FirstOrDefault()?.NextContactDate,SafetyStatus=safety.GetValueOrDefault(x.CustomerId,"Clear")};
         }).ToArray();
     }
-    public async Task<CollectionRow[]> OpenRowsAsync(Guid branch,CancellationToken ct)=>
-        (await RowsAsync(branch,ct)).Where(x=>x.Outstanding>0).ToArray();
+    public async Task<CollectionRow[]> OpenRowsAsync(Guid branch,CancellationToken ct,Guid[]? customerIds=null)=>
+        await RowsAsync(branch,ct,customerIds,openOnly:true);
     private static CollectionRow[] Filter(CollectionRow[] rows,string? search,string? status,DateOnly? from,DateOnly? to,DateOnly today)
     {
         RetailOperations.Check(from is null||to is null||from<=to,"Start date must be on or before end date.");

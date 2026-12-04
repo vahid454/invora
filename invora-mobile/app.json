@@ -1,0 +1,68 @@
+{
+  "expo": {
+    "name": "Invora",
+    "slug": "invora",
+    "version": "1.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/invora-icon.png",
+    "scheme": "invora",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "com.vahidmansuri702.invora",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.vahidmansuri702.invora",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#123F31",
+        "foregroundImage": "./assets/images/invora-foreground.png",
+        "monochromeImage": "./assets/images/invora-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "output": "server",
+      "favicon": "./assets/images/invora-icon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Invora to use Face ID to unlock your shop data."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "recordAudioAndroid": false,
+          "cameraPermission": "Allow Invora to use the camera to scan item QR codes, IMEI and serial labels."
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#123F31",
+          "image": "./assets/images/invora-foreground.png",
+          "imageWidth": 150
+        }
+      ],
+      "expo-sharing"
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    },
+    "extra": {
+      "eas": {
+        "projectId": "d7d68458-f110-49a0-8c76-31f806d56a74"
+      }
+    }
+  }
+}

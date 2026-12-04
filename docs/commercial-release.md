@@ -1,3 +1,5 @@
+> Invora 3.0.1 uses the current Flutter/Firebase application. See [the Firebase release and recovery guide](firebase-saas.md). The legacy desktop sections below do not describe the current cloud runtime.
+
 # Selling and licensing Invora
 
 Version 1.3.9 refreshes the Mac and Windows installers with the current application source, a hosted-shop desktop connection option and backup-health guidance. The local Docker/PostgreSQL shop remains the offline installation path. Version 1.3.8 lets Inventory **Add product** save the physical units with their cost and identities. Stock status colours distinguish available and sold items. A financed checkout discount lowers the invoice and agreed customer down payment without inventing a payment or LenDen due; the internal finance and down-payment amounts no longer print on the customer PDF. This update requires no database migration and does not silently reclassify older posted finance invoices. Retain the shop's configuration and volumes; back up before updating.

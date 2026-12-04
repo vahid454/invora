@@ -40,6 +40,28 @@ public sealed class IdentityApiTests : IAsyncLifetime
         req.Headers.Add("X-Invora-Bootstrap", Bootstrap); return await client.SendAsync(req);
     }
     private static string Cookie(HttpResponseMessage response) => response.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+    [Fact]
+    public async Task NativeMobileSessionRotatesRejectsReplayAndNeverSetsBrowserCookie()
+    {
+        await Setup();
+        var login=await client.PostAsJsonAsync("/api/v1/auth/mobile/login",new LoginRequest("owner",Password));login.EnsureSuccessStatusCode();
+        Assert.False(login.Headers.Contains("Set-Cookie"));Assert.True(login.Headers.CacheControl!.NoStore);
+        var original=(await login.Content.ReadFromJsonAsync<MobileSessionView>())!;
+        var refresh=await client.PostAsJsonAsync("/api/v1/auth/mobile/refresh",new MobileRefreshRequest(original.RefreshToken));refresh.EnsureSuccessStatusCode();
+        Assert.True(refresh.Headers.CacheControl!.NoStore);var replacement=(await refresh.Content.ReadFromJsonAsync<MobileSessionView>())!;Assert.NotEqual(original.RefreshToken,replacement.RefreshToken);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await client.PostAsJsonAsync("/api/v1/auth/mobile/refresh",new MobileRefreshRequest(original.RefreshToken))).StatusCode);
+        Bearer(replacement.AccessToken);Assert.Equal(HttpStatusCode.Unauthorized,(await client.GetAsync("/api/v1/auth/me")).StatusCode);
+    }
+    [Fact]
+    public async Task NativeMobileLogoutRevokesAccessAndValidatesMissingCredentials()
+    {
+        await Setup();
+        Assert.Equal(HttpStatusCode.BadRequest,(await client.PostAsJsonAsync("/api/v1/auth/mobile/refresh",new{refreshToken=""})).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,(await client.PostAsJsonAsync("/api/v1/auth/mobile/logout",new{refreshToken=(string?)null})).StatusCode);
+        var response=await client.PostAsJsonAsync("/api/v1/auth/mobile/login",new LoginRequest("owner",Password));response.EnsureSuccessStatusCode();var session=(await response.Content.ReadFromJsonAsync<MobileSessionView>())!;
+        Bearer(session.AccessToken);Assert.Equal(HttpStatusCode.NoContent,(await client.PostAsJsonAsync("/api/v1/auth/mobile/logout",new MobileLogoutRequest(session.RefreshToken))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await client.GetAsync("/api/v1/auth/me")).StatusCode);
+    }
     private async Task<(SessionView View, string Cookie)> Setup()
     {
         var response = await SetupResponse(); response.EnsureSuccessStatusCode(); return ((await response.Content.ReadFromJsonAsync<SessionView>())!, Cookie(response));

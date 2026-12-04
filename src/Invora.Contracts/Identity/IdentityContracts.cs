@@ -9,6 +9,11 @@ public sealed record ProfileRequest(string TradeName, string TimeZone, int Finan
 public sealed record UserView(Guid Id, string Login, string DisplayName, bool IsOwner, bool IsActive, string[] Permissions, Guid[] BranchIds);
 public sealed record SessionView(string AccessToken, DateTimeOffset ExpiresAtUtc, UserView User);
 public sealed record SessionResult(SessionView Response, string RefreshToken);
+// Native apps cannot use the browser's HttpOnly refresh cookie. These payloads are
+// returned only by the dedicated mobile endpoints and must be kept in the device keychain/keystore.
+public sealed record MobileSessionView(string AccessToken, DateTimeOffset ExpiresAtUtc, UserView User, string RefreshToken);
+public sealed record MobileRefreshRequest(string RefreshToken);
+public sealed record MobileLogoutRequest(string RefreshToken);
 public sealed record BusinessView(Guid Id, string TradeName, string Currency, string TimeZone, int FinancialYearStartMonth);
 public sealed record BranchView(Guid Id, string Code, string Name, bool IsActive);
 
