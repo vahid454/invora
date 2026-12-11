@@ -210,7 +210,7 @@ void main() {
       await t.pumpWidget(RetailApp(vault: MemoryVault()));
       await t.pumpAndSettle();
       expect(find.text('Shop HTTPS address'), findsNothing);
-      expect(find.text('Email address'), findsOneWidget);
+      expect(find.text('Email or staff mobile number'), findsOneWidget);
       expect(find.text('Invora'), findsOneWidget);
       await t.scrollUntilVisible(
         find.text('Create shop account'),

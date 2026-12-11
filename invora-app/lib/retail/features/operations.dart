@@ -358,7 +358,8 @@ class RepairDetail extends StatelessWidget {
   Widget build(BuildContext context) => Screen(
     title: 'Repair job',
     body: ResourceView(
-      key: ValueKey(w.revision),
+      key: ValueKey(id),
+      refreshToken: w.revision,
       load: () => w.api.get('/repairs/$id'),
       builder: (c, raw, reload) {
         final r = Record(jsonOf(raw)),
@@ -824,7 +825,7 @@ class RepairDetail extends StatelessWidget {
                       ),
                       Text(e.text('note')),
                       Text(
-                        e.text('createdAtUtc'),
+                        displayDateTime(e.text('createdAtUtc')),
                         style: const TextStyle(fontSize: 11),
                       ),
                     ],
@@ -951,6 +952,8 @@ class OwnerReviewPage extends StatelessWidget {
                   Tag(
                     r.text('kind') == 'SaleDiscount'
                         ? 'Sale discount'
+                        : r.text('kind') == 'CollectionAttempt'
+                        ? 'Collection attempt'
                         : r.text('kind') == 'ProductCorrection'
                         ? 'Product price / GST'
                         : 'Stock correction',
@@ -962,9 +965,42 @@ class OwnerReviewPage extends StatelessWidget {
                 r.text('requesterName'),
                 style: Theme.of(c).textTheme.titleMedium,
               ),
+              if (r.text('kind') == 'CollectionAttempt') ...[
+                Text(
+                  r.text('operation') == 'Payout reversal'
+                      ? '${r.text('requesterName')} tried to reverse a payout of ${inr(r.money('amount'))} for ${r.text('customerName')}'
+                      : '${r.text('requesterName')} tried to receive ${inr(r.money('amount'))} from ${r.text('customerName')}',
+                ),
+                Text(displayDateTime(r.text('createdAtUtc'))),
+                const InfoBox(
+                  'No money was posted. Acknowledging this notice does not collect money or grant staff collection permission.',
+                ),
+                if (w.user.owner)
+                  TextButton.icon(
+                    onPressed: () => navigate(
+                      c,
+                      PartyProfile(
+                        w: w,
+                        person: Record({
+                          'id': r.text('customerId'),
+                          'name': r.text('customerName'),
+                        }),
+                      ),
+                    ),
+                    icon: const Icon(Icons.person_outline),
+                    label: const Text('Open customer · collect personally'),
+                  ),
+              ],
               Text(r.text('reason')),
               if (r.json['amount'] != null)
-                KeyValue('Requested discount', inr(r.money('amount'))),
+                KeyValue(
+                  r.text('kind') == 'CollectionAttempt'
+                      ? 'Attempted collection'
+                      : 'Requested discount',
+                  inr(r.money('amount')),
+                ),
+              if (r.text('reviewNote').isNotEmpty)
+                Text('Owner note: ${r.text('reviewNote')}'),
               if (r.text('kind') == 'StockCorrection')
                 Text(
                   r
@@ -979,12 +1015,17 @@ class OwnerReviewPage extends StatelessWidget {
                 Wrap(
                   spacing: 8,
                   children: [
-                    for (final action in ['approve', 'reject'])
+                    for (final action
+                        in r.text('kind') == 'CollectionAttempt'
+                            ? ['acknowledge']
+                            : ['approve', 'reject'])
                       OutlinedButton(
                         onPressed: () async {
                           final v = await operationDialog(
                             c,
-                            action == 'approve'
+                            action == 'acknowledge'
+                                ? 'Acknowledge collection attempt'
+                                : action == 'approve'
                                 ? 'Approve this exact request'
                                 : 'Reject request',
                             {'note': 'Owner review note *'},
@@ -1000,7 +1041,13 @@ class OwnerReviewPage extends StatelessWidget {
                             if (c.mounted) toast(c, failureMessage(e));
                           }
                         },
-                        child: Text(action == 'approve' ? 'Approve' : 'Reject'),
+                        child: Text(
+                          action == 'acknowledge'
+                              ? 'Mark reviewed'
+                              : action == 'approve'
+                              ? 'Approve'
+                              : 'Reject',
+                        ),
                       ),
                   ],
                 ),

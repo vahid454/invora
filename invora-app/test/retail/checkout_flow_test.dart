@@ -175,9 +175,15 @@ void main() {
         ),
         '100',
       );
-      await t.ensureVisible(find.text('Promise date (optional)'));
+      final promiseButton = find.ancestor(
+        of: find.text('Promise date (optional)'),
+        matching: find.byType(OutlinedButton),
+      );
+      await t.drag(find.byType(ListView).first, const Offset(0, -360));
       await t.pumpAndSettle();
-      await t.tap(find.text('Promise date (optional)'));
+      await t.ensureVisible(promiseButton);
+      await t.pumpAndSettle();
+      await t.tap(promiseButton);
       await t.pumpAndSettle();
       await t.tap(find.text('OK').last);
       await t.pumpAndSettle();

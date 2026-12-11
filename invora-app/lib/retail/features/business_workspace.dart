@@ -675,25 +675,85 @@ class OwnerAlertsPage extends StatelessWidget {
       workspace: w,
       path: '/owner-alerts',
       searchable: false,
-      row: (c, r, reload) => MenuTile(
-        title: r.text('title'),
-        subtitle: r.text('detail'),
-        icon: Icons.notification_important_outlined,
-        onTap: () {
-          final source = r.text('sourceId');
-          final Widget page = switch (r.text('target')) {
-            'invoice' => InvoiceDetail(w: w, id: source),
-            'device' => DeviceDetail(w: w, id: source),
-            'customer' => PartyProfile(
-              w: w,
-              person: Record({'id': source, 'name': 'Customer'}),
-            ),
-            'approvals' => OwnerReviewPage(w: w),
-            'stock' => InventoryPage(w: w),
-            _ => SyncStatusPage(w: w),
-          };
-          navigate(c, page);
-        },
+      emptyTitle: 'No items need your attention',
+      row: (c, r, reload) => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(r.text('title'), style: Theme.of(c).textTheme.titleMedium),
+              const SizedBox(height: 6),
+              Text(r.text('detail')),
+              if (r.text('recordedAtUtc').isNotEmpty)
+                Text(displayDateTime(r.text('recordedAtUtc'))),
+              if (r.json['before'] != null && r.json['after'] != null)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('What changed'),
+                  children: [
+                    for (final entry in r.child('after').json.entries)
+                      if (entry.value.toString() !=
+                          r.child('before').text(entry.key))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                {
+                                      'businessDate': 'Original date',
+                                      'amount': 'Amount',
+                                      'note': 'Note',
+                                      'imei': 'IMEI',
+                                      'color': 'Colour',
+                                      'ram': 'RAM',
+                                      'storage': 'Storage',
+                                      'name': 'Item name',
+                                      'brand': 'Brand',
+                                      'model': 'Model',
+                                      'hsn': 'HSN',
+                                      'sellingPrice': 'Selling price',
+                                    }[entry.key] ??
+                                    entry.key,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                'Before: ${entry.key == 'businessDate' ? displayDate(r.child('before').text(entry.key)) : r.child('before').text(entry.key)}',
+                              ),
+                              Text(
+                                'After: ${entry.key == 'businessDate' ? displayDate(entry.value.toString()) : entry.value}',
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.open_in_new_outlined),
+                label: const Text('Open related records'),
+                onPressed: () {
+                  final source = r.text('sourceId');
+                  final Widget page = switch (r.text('target')) {
+                    'invoice' => InvoiceDetail(w: w, id: source),
+                    'device' => DeviceDetail(w: w, id: source),
+                    'customer' => PartyProfile(
+                      w: w,
+                      person: Record({'id': source, 'name': 'Customer'}),
+                    ),
+                    'approvals' => OwnerReviewPage(w: w),
+                    'stock' => InventoryPage(w: w),
+                    _ => SyncStatusPage(w: w),
+                  };
+                  navigate(c, page);
+                },
+              ),
+            ],
+          ),
+        ),
       ),
     ),
   );
@@ -743,7 +803,7 @@ class SetupHealthPage extends StatelessWidget {
             KeyValue('Backup schedule', r.text('backupSchedule')),
             KeyValue(
               'Last confirmed backup',
-              s.text('lastBackupUtc', 'Not confirmed'),
+              displayDateTime(s.text('lastBackupUtc', 'Not confirmed')),
             ),
             KeyValue('Workbook', s.text('sheets', 'Not connected')),
             const InfoBox(

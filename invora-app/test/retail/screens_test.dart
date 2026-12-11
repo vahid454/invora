@@ -4,6 +4,8 @@ import 'package:smart_plaza/retail/application/workspace.dart';
 import 'package:smart_plaza/retail/data/demo_gateway.dart';
 import 'package:smart_plaza/retail/retail_app.dart';
 import 'package:smart_plaza/retail/features/parties.dart';
+import 'package:smart_plaza/retail/features/contact_import.dart';
+import 'package:smart_plaza/retail/features/billing_recipient.dart';
 import 'package:smart_plaza/retail/features/inventory.dart';
 import 'package:smart_plaza/retail/features/purchases.dart';
 import 'package:smart_plaza/retail/features/sales.dart';
@@ -36,6 +38,8 @@ void main() {
         await w.load();
         await w.catalog();
         final pages = <Widget>[
+          ContactImportPage(w: w),
+          BillingRecipientEditor(w: w, initial: {'name': 'Family recipient'}),
           BatchReceivePage(
             model: 'iPhone 18 Pro',
             batch: DeviceBatch(expected: 10),
@@ -274,29 +278,36 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
-  testWidgets('a customer promise or note is reachable directly from LenDen', (
-    t,
-  ) async {
-    final w = Workspace(DemoGateway());
-    await w.load();
-    await t.pumpWidget(
-      MaterialApp(
-        theme: Pro.theme,
-        home: Scaffold(body: LiveLedgerPage(w: w)),
-      ),
-    );
-    await t.pumpAndSettle();
-    final button = find.text('Promise / notes');
-    await t.scrollUntilVisible(
-      button,
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await t.pumpAndSettle();
-    await t.tap(button.first);
-    await t.pumpAndSettle();
-    expect(find.text('Promise / follow-up'), findsOneWidget);
-    expect(find.text('Note'), findsOneWidget);
-    expect(t.takeException(), isNull);
-  });
+  testWidgets(
+    'a customer promise or note is reachable from the compact LenDen card',
+    (t) async {
+      final w = Workspace(DemoGateway());
+      await w.load();
+      await t.pumpWidget(
+        MaterialApp(
+          theme: Pro.theme,
+          home: Scaffold(body: LiveLedgerPage(w: w)),
+        ),
+      );
+      await t.pumpAndSettle();
+      final button = find.byTooltip('More actions for Vahid Mansuri');
+      await t.scrollUntilVisible(
+        button,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.pumpAndSettle();
+      await t.tap(button.first);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Add note'));
+      await t.pumpAndSettle();
+      expect(find.text('Save note'), findsOneWidget);
+      expect(find.text('Record type'), findsNothing);
+      expect(find.text('Next contact (optional)'), findsNothing);
+      expect(find.text('Conversation / note *'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      w.dispose();
+    },
+  );
 }

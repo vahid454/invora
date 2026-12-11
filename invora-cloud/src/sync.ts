@@ -1,4 +1,5 @@
-import {readableWorkbook} from './workbook-projection.js';
+import { readableWorkbook } from "./workbook-projection.js";
+import { workbookUpdate, assertWorkbookLink } from "./workbook-layout.js";
 import {
   createCipheriv,
   createDecipheriv,
@@ -15,7 +16,10 @@ import {
   PutObjectCommand,
   HeadObjectCommand,
 } from "@aws-sdk/client-s3";
-import { google } from "googleapis";
+import {
+  sheets as sheetsApi,
+  auth as googleAuth,
+} from "googleapis/build/src/apis/sheets/index.js";
 import { db } from "./store.js";
 import {
   check,
@@ -30,7 +34,11 @@ import {
 } from "./core.js";
 
 export const MIRROR_COLLECTIONS = [
-  "subscriptions", "licenseOrders", "licensePayments", "licenseAudit", "manualLicenseRequests",
+  "subscriptions",
+  "licenseOrders",
+  "licensePayments",
+  "licenseAudit",
+  "manualLicenseRequests",
   "config",
   "branches",
   "members",
@@ -63,6 +71,7 @@ export const MIRROR_COLLECTIONS = [
   "acquisitions",
   "creditNotes",
   "corrections",
+  "credentialOperations",
   "audit",
   "sequences",
   "identities",
@@ -96,6 +105,20 @@ export const TABS: Record<string, string> = {
   Finance: "sales",
   Shop: "config",
   Sync: "publicStatus",
+  SaleItems: "sales",
+  PurchaseItems: "purchases",
+  Suppliers: "parties",
+  Returns: "creditNotes",
+  Transfers: "transfers",
+  OldPhones: "acquisitions",
+  Audit: "audit",
+  Corrections: "corrections",
+  RepairEvents: "repairEvents",
+  RepairParts: "repairParts",
+  Categories: "categories",
+  Brands: "brands",
+  TaxRates: "taxRates",
+  Branches: "branches",
 };
 export async function snapshot(shopId: string): Promise<Row> {
   return db().runTransaction(
@@ -254,12 +277,154 @@ async function release(shopId: string, kind: string, token: string) {
     if (old.get("token") === token) tx.delete(ref);
   });
 }
-export function mirrorIsCurrent(state: Row, revision: number, spreadsheetId?: string): boolean {
+export function mirrorIsCurrent(
+  state: Row,
+  revision: number,
+  spreadsheetId?: string,
+): boolean {
   return (
     state.sheets === "synced" &&
     state.mirrorSchemaVersion === MIRROR_SCHEMA_VERSION &&
     Number(state.lastMirroredRevision) === revision &&
     (!spreadsheetId || state.spreadsheetId === spreadsheetId)
+  );
+}
+
+export function mirrorGrids(
+  snap: Row,
+  cfg: Row,
+): Record<string, (string | number | boolean)[][]> {
+  const extra: Record<string, (string | number | boolean)[][]> =
+    cfg.readableWorkbook === true
+      ? readableWorkbook(snap, cfg.linkedOwnerEmail ?? "")
+      : {};
+  // RAW prevents names, notes or serial numbers from becoming spreadsheet formulas.
+  // Replace the complete projection under one per-shop lease; retries are idempotent.
+  const data = Object.entries(TABS).map(([tab, c]) => {
+    let rows: Row[] =
+      c === "publicStatus"
+        ? [
+            {
+              firebase: "ready",
+              revision: snap.revision,
+              exportedAtUtc: snap.exportedAtUtc,
+            },
+          ]
+        : (snap.collections[c] ?? []);
+    if (tab === "SaleItems" || tab === "PurchaseItems")
+      rows = rows.flatMap((r) =>
+        (r.items ?? []).map((item: Row, index: number) => ({
+          ...item,
+          id: `${r.id}-${index + 1}`,
+          invoiceId: r.id,
+          invoiceNumber: r.number,
+          businessDate: r.businessDate,
+          branchId: r.branchId,
+        })),
+      );
+    if (tab === "Customers") rows = rows.filter((r) => r.type === "Customer");
+    if (tab === "Suppliers") rows = rows.filter((r) => r.type === "Supplier");
+    if (tab === "Stocks" || tab === "QuantityStock")
+      rows = rows.map((r) =>
+        catalogStock(
+          r,
+          (snap.collections.products ?? []).find(
+            (p: Row) => p.id === r.productVariantId,
+          ),
+        ),
+      );
+    const parties: Row[] = snap.collections.parties ?? [];
+    if (tab === "LenDen" || tab === "Notes")
+      rows = rows.map((r) => {
+        const p = parties.find((p) => p.id === r.partyId) ?? {};
+        return {
+          ...r,
+          customerName: p.name,
+          phone: p.phone,
+          address: p.address,
+          originalDate: r.businessDate,
+        };
+      });
+    if (tab === "Balances")
+      rows = rows
+        .filter(
+          (r) => parties.find((p) => p.id === r.partyId)?.type === "Customer",
+        )
+        .map((r) => {
+          const p = parties.find((p) => p.id === r.partyId) ?? {},
+            origins = openOrigins(
+              (snap.collections.ledger ?? []).filter(
+                (e: Row) =>
+                  e.partyId === r.partyId && e.branchId === r.branchId,
+              ),
+            );
+          return {
+            ...r,
+            name: p.name,
+            phone: p.phone,
+            alternatePhone: p.alternatePhone,
+            address: p.address,
+            originalDate: origins[0]?.businessDate ?? null,
+            lenaHai: decimal(Math.max(0, money(r.netBalance, true))),
+            denaHai: decimal(Math.max(0, -money(r.netBalance, true))),
+          };
+        });
+    if (tab === "Finance")
+      rows = rows
+        .filter((r) => r.finance)
+        .map((r) => ({
+          ...r,
+          provider: r.finance.provider,
+          reference: r.finance.reference,
+          expectedAmount: decimal(
+            money(r.financeAssigned) - money(r.returnedFinance),
+          ),
+        }));
+    const cols = [
+      ...new Set([
+        "id",
+        "businessDate",
+        ...rows.flatMap((r) => Object.keys(r)),
+      ]),
+    ];
+    return {
+      range: `'${tab}'!A1`,
+      values: [
+        cols,
+        ...rows.map((r) =>
+          cols.map((k) =>
+            typeof r[k] === "object"
+              ? JSON.stringify(r[k])
+              : typeof r[k] === "number" || typeof r[k] === "boolean"
+                ? r[k]
+                : [
+                      "amount",
+                      "debit",
+                      "credit",
+                      "netBalance",
+                      "total",
+                      "paid",
+                      "outstanding",
+                      "purchaseValue",
+                      "cost",
+                      "costValue",
+                      "sellingPrice",
+                      "taxable",
+                      "cgst",
+                      "sgst",
+                      "igst",
+                    ].includes(k) && r[k] != null
+                  ? Number(r[k])
+                  : String(r[k] ?? ""),
+          ),
+        ),
+      ],
+    };
+  });
+  for (const [tab, values] of Object.entries(extra))
+    data.push({ range: `'${tab}'!A1`, values });
+  return Object.fromEntries(
+    data.map((d) => [d.range.slice(1, d.range.indexOf("'!")), d.values]),
   );
 }
 export async function mirrorShop(shopId: string): Promise<void> {
@@ -276,156 +441,46 @@ export async function mirrorShop(shopId: string): Promise<void> {
     db().doc(`shops/${shopId}`),
     db().doc(`shops/${shopId}/publicStatus/sync`),
   );
-  if (mirrorIsCurrent(checkpoint.data() ?? {}, Number(root.get("revision")), cfg.spreadsheetId))
+  if (
+    mirrorIsCurrent(
+      checkpoint.data() ?? {},
+      Number(root.get("revision")),
+      cfg.spreadsheetId,
+    )
+  )
     return;
   const token = await lease(shopId, "sheets");
   if (!token) return;
   try {
+    const registry = await db().doc(`workbookLinks/${cfg.spreadsheetId}`).get();
+    assertWorkbookLink(shopId, cfg, registry.data());
     const snap = await snapshot(shopId),
-      sheets = google.sheets({
+      sheets = sheetsApi({
         version: "v4",
-        auth: new google.auth.GoogleAuth({
+        auth: new googleAuth.GoogleAuth({
           scopes: ["https://www.googleapis.com/auth/spreadsheets"],
         }),
       });
     const meta = await sheets.spreadsheets.get({
       spreadsheetId: cfg.spreadsheetId,
-      fields: "sheets.properties",
+      fields:
+        "sheets(properties,protectedRanges(protectedRangeId,description,range,unprotectedRanges))",
     });
-    const extra: Record<string, (string | number | boolean)[][]> = cfg.readableWorkbook === true ? readableWorkbook(snap, cfg.linkedOwnerEmail ?? '') : {};
-    const tabNames = [...Object.keys(TABS), ...Object.keys(extra)];
-    const existing = new Set(meta.data.sheets?.map((s) => s.properties?.title));
-    const missing = tabNames.filter((t) => !existing.has(t));
-    if (missing.length)
-      await sheets.spreadsheets.batchUpdate({
-        spreadsheetId: cfg.spreadsheetId,
-        requestBody: {
-          requests: missing.map((title) => ({
-            addSheet: {
-              properties: { title, gridProperties: { frozenRowCount: 1 } },
-            },
-          })),
-        },
-      });
-    // RAW prevents names, notes or serial numbers from becoming spreadsheet formulas.
-    // Replace the complete projection under one per-shop lease; retries are idempotent.
-    const data = Object.entries(TABS).map(([tab, c]) => {
-      let rows: Row[] =
-        c === "publicStatus"
-          ? [
-              {
-                firebase: "ready",
-                revision: snap.revision,
-                exportedAtUtc: snap.exportedAtUtc,
-              },
-            ]
-          : (snap.collections[c] ?? []);
-      if (tab === "Customers") rows = rows.filter((r) => r.type === "Customer");
-      if (tab === "Stocks" || tab === "QuantityStock")
-        rows = rows.map((r) =>
-          catalogStock(
-            r,
-            (snap.collections.products ?? []).find(
-              (p: Row) => p.id === r.productVariantId,
-            ),
-          ),
-        );
-      const parties: Row[] = snap.collections.parties ?? [];
-      if (tab === "LenDen" || tab === "Notes")
-        rows = rows.map((r) => {
-          const p = parties.find((p) => p.id === r.partyId) ?? {};
-          return {
-            ...r,
-            customerName: p.name,
-            phone: p.phone,
-            address: p.address,
-            originalDate: r.businessDate,
-          };
-        });
-      if (tab === "Balances")
-        rows = rows
-          .filter(
-            (r) => parties.find((p) => p.id === r.partyId)?.type === "Customer",
-          )
-          .map((r) => {
-            const p = parties.find((p) => p.id === r.partyId) ?? {},
-              origins = openOrigins(
-                (snap.collections.ledger ?? []).filter(
-                  (e: Row) =>
-                    e.partyId === r.partyId && e.branchId === r.branchId,
-                ),
-              );
-            return {
-              ...r,
-              name: p.name,
-              phone: p.phone,
-              alternatePhone: p.alternatePhone,
-              address: p.address,
-              originalDate: origins[0]?.businessDate ?? null,
-              lenaHai: decimal(Math.max(0, money(r.netBalance, true))),
-              denaHai: decimal(Math.max(0, -money(r.netBalance, true))),
-            };
-          });
-      if (tab === "Finance")
-        rows = rows
-          .filter((r) => r.finance)
-          .map((r) => ({
-            ...r,
-            provider: r.finance.provider,
-            reference: r.finance.reference,
-            expectedAmount: decimal(
-              money(r.financeAssigned) - money(r.returnedFinance),
-            ),
-          }));
-      const cols = [
-        ...new Set([
-          "id",
-          "businessDate",
-          ...rows.flatMap((r) => Object.keys(r)),
-        ]),
-      ];
-      return {
-        range: `'${tab}'!A1`,
-        values: [
-          cols,
-          ...rows.map((r) =>
-            cols.map((k) =>
-              typeof r[k] === "object"
-                ? JSON.stringify(r[k])
-                : typeof r[k] === "number" || typeof r[k] === "boolean"
-                  ? r[k]
-                  : [
-                        "amount",
-                        "debit",
-                        "credit",
-                        "netBalance",
-                        "total",
-                        "paid",
-                        "outstanding",
-                        "purchaseValue",
-                        "cost",
-                        "costValue",
-                        "sellingPrice",
-                        "taxable",
-                        "cgst",
-                        "sgst",
-                        "igst",
-                      ].includes(k) && r[k] != null
-                    ? Number(r[k])
-                    : String(r[k] ?? ""),
-            ),
-          ),
-        ],
-      };
-    });
-    for (const [tab, values] of Object.entries(extra)) data.push({range: `'${tab}'!A1`, values});
-    await sheets.spreadsheets.values.batchClear({
+    const grids = mirrorGrids(snap, cfg);
+    const requests = workbookUpdate(
+      grids,
+      meta.data.sheets ?? [],
+      cfg,
+      snap,
+      cfg.readableWorkbook === true,
+    );
+    check(
+      Buffer.byteLength(JSON.stringify(requests)) <= 8 * 1024 * 1024,
+      "Workbook exceeds the current publication size. Previous complete report is retained; configure a larger export.",
+    );
+    await sheets.spreadsheets.batchUpdate({
       spreadsheetId: cfg.spreadsheetId,
-      requestBody: { ranges: tabNames.map((t) => `'${t}'!A:ZZ`) },
-    });
-    await sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: cfg.spreadsheetId,
-      requestBody: { valueInputOption: "RAW", data },
+      requestBody: { requests },
     });
     await status(shopId, {
       sheets: "synced",
@@ -435,6 +490,16 @@ export async function mirrorShop(shopId: string): Promise<void> {
       spreadsheetId: cfg.spreadsheetId,
     });
   } catch (e) {
+    // Log the API summary, never the request payload, OAuth headers or row data.
+    const failure = e as { code?: string | number; message?: string };
+    console.error("Workbook publication failed", {
+      shopId,
+      code: failure.code,
+      summary: String(failure.message ?? "Unknown mirror failure")
+        .split("config:")[0]
+        .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g, "[email]")
+        .slice(0, 700),
+    });
     await status(shopId, {
       sheets: "failed",
       lastSheetsError:

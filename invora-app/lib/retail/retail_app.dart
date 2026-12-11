@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -111,6 +112,9 @@ class _RetailAppState extends State<RetailApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    locale: const Locale('en', 'GB'),
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
+    supportedLocales: const [Locale('en', 'GB')],
     navigatorKey: navigatorKey,
     title: 'Invora',
     debugShowCheckedModeBanner: false,
@@ -118,11 +122,20 @@ class _RetailAppState extends State<RetailApp> {
     home: loading
         ? const Scaffold(body: Center(child: CircularProgressIndicator()))
         : gateway != null
-        ? ShopShell(
-            key: ObjectKey(gateway),
-            w: Workspace(gateway!),
-            onLogout: leave,
-          )
+        ? gateway!.user?.requiresPasswordChange == true
+              ? PasswordPage(
+                  w: Workspace(gateway!),
+                  requiredChange: true,
+                  onLogout: leave,
+                  onChanged: () async {
+                    if (mounted) setState(() {});
+                  },
+                )
+              : ShopShell(
+                  key: ObjectKey(gateway),
+                  w: Workspace(gateway!),
+                  onLogout: leave,
+                )
         : LoginPage(
             vault: vault,
             initialError: error,
@@ -259,8 +272,8 @@ class _LoginPageState extends State<LoginPage> {
                         autofillHints: const [AutofillHints.username],
                         validator: requiredValue,
                         decoration: const InputDecoration(
-                          labelText: 'Email address',
-                          hintText: 'you@example.com',
+                          labelText: 'Email or staff mobile number',
+                          hintText: 'you@example.com / mobile number',
                           prefixIcon: Icon(Icons.person_outline_rounded),
                         ),
                       ),
@@ -396,7 +409,7 @@ class _LoginPageState extends State<LoginPage> {
               ),
               const SizedBox(height: 18),
               const Text(
-                'INVORA 3.12.0 · YOUR SHOP, CONNECTED',
+                'INVORA 3.13.12 · YOUR SHOP, CONNECTED',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 10, letterSpacing: 1.2),
               ),
@@ -417,6 +430,8 @@ class ShopShell extends StatefulWidget {
 }
 
 class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
+  Timer? reviewTimer;
+  bool foreground = true;
   int tab = 0;
   String _pageBranch = '';
   final _visitedTabs = <int>{0};
@@ -433,17 +448,30 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.w.load();
+    widget.w.load().then((_) {
+      if (!mounted) return;
+      widget.w.refreshOwnerReviews();
+      if (widget.w.api.user?.owner == true) {
+        reviewTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+          if (foreground) widget.w.refreshOwnerReviews();
+        });
+      }
+    });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) widget.w.revalidate(force: true);
+    foreground = state == AppLifecycleState.resumed;
+    if (foreground) {
+      widget.w.revalidate(force: true);
+      widget.w.refreshOwnerReviews();
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    reviewTimer?.cancel();
     widget.w.dispose();
     super.dispose();
   }
@@ -512,6 +540,16 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
             ],
           ),
           actions: [
+            if (w.user.owner)
+              IconButton(
+                tooltip: 'Owner review · ${w.pendingOwnerReviews} pending',
+                onPressed: () => page(OwnerReviewPage(w: w)),
+                icon: Badge(
+                  isLabelVisible: w.pendingOwnerReviews > 0,
+                  label: Text('${w.pendingOwnerReviews}'),
+                  child: const Icon(Icons.notifications_outlined),
+                ),
+              ),
             IconButton(
               tooltip: 'Pending actions',
               onPressed: () => page(PendingPage(w: w)),
@@ -692,7 +730,7 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
                                             ),
                                     1 =>
                                       w.can('inventory.view')
-                                          ? InventoryPage(w: w)
+                                          ? InventoryPage(w: w, embedded: true)
                                           : const Empty(
                                               title: 'Inventory access needed',
                                               message: 'Ask the owner to enable stock access.',
@@ -848,12 +886,6 @@ class WorkspaceMenu extends StatelessWidget {
         detail:
             '${w.user.name} · ${w.user.owner ? 'Owner' : 'Staff'} · ${w.branchName}',
       ),
-      MenuTile(
-        title: 'License & renewal',
-        subtitle: '₹499 per year · One shop',
-        icon: Icons.verified_user_outlined,
-        onTap: () => navigate(context, ShopLicensePage(w: w)),
-      ),
       if (w.can('sales.create') && w.can('inventory.view')) ...[
         const SizedBox(height: 12),
         FilledButton.icon(
@@ -877,20 +909,6 @@ class WorkspaceMenu extends StatelessWidget {
           icon: Icons.account_balance_outlined,
           onTap: () => navigate(context, FinanceWorkspacePage(w: w)),
         ),
-      if (w.user.owner) ...[
-        MenuTile(
-          title: 'Owner attention',
-          subtitle: 'Approvals, exceptions and recovery alerts',
-          icon: Icons.notification_important_outlined,
-          onTap: () => navigate(context, OwnerAlertsPage(w: w)),
-        ),
-        MenuTile(
-          title: 'Shop setup & health',
-          subtitle: 'Getting started, workbook and backups',
-          icon: Icons.checklist_rounded,
-          onTap: () => navigate(context, SetupHealthPage(w: w)),
-        ),
-      ],
       cards(context, [
         (
           'repairs.view',
@@ -903,12 +921,6 @@ class WorkspaceMenu extends StatelessWidget {
           'Staff shifts',
           Icons.schedule_rounded,
           ShiftsPage(w: w),
-        ),
-        (
-          'users.manage',
-          'Owner review',
-          Icons.fact_check_outlined,
-          OwnerReviewPage(w: w),
         ),
         if (!w.user.owner)
           (
@@ -983,43 +995,78 @@ class WorkspaceMenu extends StatelessWidget {
         ),
       ]),
       const Section('Shop management'),
-      cards(context, [
-        (
-          'branches.manage',
-          'Shop branches',
-          Icons.store_outlined,
-          BranchesPage(w: w),
+      if (w.user.owner)
+        MenuTile(
+          title: 'License & renewal',
+          subtitle: '₹499 per year · One shop',
+          icon: Icons.verified_user_outlined,
+          onTap: () => navigate(context, ShopLicensePage(w: w)),
         ),
+
+      if (w.user.owner)
+        MenuTile(
+          title: 'Owner review',
+          subtitle: 'Review staff requests and sensitive actions',
+          icon: Icons.fact_check_outlined,
+          onTap: () => navigate(context, OwnerReviewPage(w: w)),
+        ),
+      if (w.user.owner) ...[
+        MenuTile(
+          title: 'Owner attention',
+          subtitle: 'Approvals, exceptions and recovery alerts',
+          icon: Icons.notification_important_outlined,
+          onTap: () => navigate(context, OwnerAlertsPage(w: w)),
+        ),
+        MenuTile(
+          title: 'Shop setup & health',
+          subtitle: 'Getting started, workbook and backups',
+          icon: Icons.checklist_rounded,
+          onTap: () => navigate(context, SetupHealthPage(w: w)),
+        ),
+      ],
+
+      cards(context, [
+        if (w.user.owner)
+          (
+            'branches.manage',
+            'Shop branches',
+            Icons.store_outlined,
+            BranchesPage(w: w),
+          ),
         (
           'inventory.create',
           'Categories & brands',
           Icons.tune_rounded,
           CatalogSettingsPage(w: w),
         ),
-        (
-          'users.manage',
-          'Staff & permissions',
-          Icons.badge_outlined,
-          StaffPage(w: w),
-        ),
-        (
-          'audit.view',
-          'Staff activity',
-          Icons.manage_history_rounded,
-          ActivityPage(w: w),
-        ),
-        (
-          'business.settings',
-          'Shop details',
-          Icons.storefront_outlined,
-          ShopSettingsPage(w: w),
-        ),
-        (
-          'business.settings',
-          'Data & recovery',
-          Icons.cloud_done_outlined,
-          SyncStatusPage(w: w),
-        ),
+        if (w.user.owner)
+          (
+            'users.manage',
+            'Staff & permissions',
+            Icons.badge_outlined,
+            StaffPage(w: w),
+          ),
+        if (w.user.owner)
+          (
+            'audit.view',
+            'Staff activity',
+            Icons.manage_history_rounded,
+            ActivityPage(w: w),
+          ),
+        if (w.user.owner)
+          (
+            'business.settings',
+            'Shop details',
+            Icons.storefront_outlined,
+            ShopSettingsPage(w: w),
+          ),
+        if (w.user.owner)
+          (
+            'business.settings',
+            'Data & recovery',
+            Icons.cloud_done_outlined,
+            SyncStatusPage(w: w),
+          ),
       ]),
       const Section('Your account'),
       MenuTile(
@@ -1056,7 +1103,7 @@ class WorkspaceMenu extends StatelessWidget {
       ),
       const SizedBox(height: 12),
       const Text(
-        'Invora 3.12.0 · Your shop, connected',
+        'Invora 3.13.12 · Your shop, connected',
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 12),
       ),

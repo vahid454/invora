@@ -109,6 +109,8 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      await t.tap(find.text('Filters & tools'));
+      await t.pumpAndSettle();
       final dropdown = find.byWidgetPredicate(
         (v) =>
             v is DropdownButtonFormField<String> &&

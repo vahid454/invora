@@ -1,3 +1,17 @@
+> Build 36: [safe activity snapshots and branded hosting](invora-3.13.12-build36.md) use the existing shop-scoped audit collection and recovery pipeline. New snapshots contain selected business fields only; passwords, tokens, bank details and integration secrets are excluded. No primary database, tenant or backup location changes.
+
+> Invora 3.13.11: [existing note corrections and owner-only LenDen changes](invora-3.13.11-release.md) retain before/after text, actor, time and reason in the existing shop corrections collection. Note-only edits leave money and invoice snapshots unchanged. Staff may create new entries but cannot change or collect existing LenDen, including through legacy permission grants.
+
+> Invora 3.13.9: [staff sign-in and password controls](invora-3.13.9-release.md) keep credentials in Firebase Auth. A private derived phone alias supports staff mobile login; passwords never enter pending business commands or recovery snapshots. The non-secret password-operation journal is backed up with shop data.
+
+> Invora 3.13.8: [allocated receipts and owner LenDen corrections](invora-3.13.8-release.md) use the same shop-scoped Firestore, outbox mirror and encrypted backups. Corrections retain the original entry/payment snapshots, reason and actor; the owner edits the live manual due atomically with its account and linked outgoing payment. Posted invoices keep their return/reversal workflow.
+
+> Date storage (Invora 3.13.2): app, Sheet, PDF and CSV presentation uses DD/MM/YYYY. Firestore/API business days remain ISO YYYY-MM-DD and instants remain UTC timestamps for reliable sorting, queries, backups and replay protection. Reviewed DD/MM input is normalized at the API boundary; free-text notes and posted history are not rewritten.
+
+> Invora 3.13.1: [per-owner Google workbook setup](shop-workbook.md) uses a private `ShopName_Shop` reporting copy. Its short-lived Google setup token stays in browser memory; the server stores the workbook binding, not a Google refresh token. Firestore remains authoritative.
+
+> Invora 3.13: imported contacts and saved invoice recipients follow the current Firebase data policy; see [the release details](invora-3.13.0-release.md) and [shop workbook controls](shop-workbook.md). Phone contacts remain local until selected records are reviewed and imported.
+
 > Current Firebase release: see [the Firebase data and recovery guide](firebase-saas.md) and [Invora 3.3 repair-photo, permission and recovery limits](invora-3.3-release.md). [Invora 3.4.1](invora-3.4-release.md) adds batch/device metadata and audited catalog corrections to the same Firestore and encrypted-backup architecture. The PostgreSQL/Docker details below apply to the retained legacy desktop app, not Invora 3.x.
 
 # Where Invora saves data and how it is protected

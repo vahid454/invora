@@ -1,3 +1,6 @@
+import {staffPhone, phoneAliasPath, bindStaffPhone, phonePasswordLogin, changeStaffPassword, resetStaffPassword} from "./staff-auth.js";
+import {paymentReceiptRows, paymentReceiptColumns} from "./payment-allocation.js";
+import {normalizeDateFields} from "./date-presentation.js";
 import {assertLicensed} from './licensing-policy.js';
 import {getLicense,licensingRouter} from './licensing.js';
 import {supportPolicy} from './access-policy.js';
@@ -18,6 +21,7 @@ import {
 import { command, context, db, provision, read } from "./store.js";
 import { exportRows, getRoute, postRoute, reports } from "./retail.js";
 import { exportRecordRows } from "./reporting.js";
+import {CollectionAccessDenied, recordBlockedCollection} from './collection-review.js';
 
 export const app = express();
 app.disable("x-powered-by");
@@ -27,6 +31,8 @@ app.use((req, res, next) => {
   const origin = req.get("origin");
   const project = process.env.GCLOUD_PROJECT ?? "smartplaza-12656";
   const allowed = [
+    "https://invora-shop.web.app",
+    "https://invora-shop.firebaseapp.com",
     `https://${project}.web.app`,
     `https://${project}.firebaseapp.com`,
   ];
@@ -53,7 +59,11 @@ app.use((req, res, next) => {
 app.use("/api/v1/licensing", licensingRouter);
 app.use(express.json({ limit: "768kb" }));
 app.use(async (req, res) => {
+  let signedInActor: Row | undefined;
   try {
+    if (req.path.replace(/^\/api\/v1/, '').replace(/\/$/, '') === '/auth/staff-phone-login' && req.method === 'POST') {
+      res.json(await phonePasswordLogin(req.body??{}, req.ip??'unknown'));return;
+    }
     const token = req.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
     check(token, "Sign in to Invora.", 401);
     const identity = await getAuth().verifyIdToken(token, true);
@@ -63,8 +73,8 @@ app.use(async (req, res) => {
       403,
     );
     const path = req.path.replace(/^\/api\/v1/, "").replace(/\/$/, "") || "/",
-      b = req.body ?? {},
-      q = req.query as Row;
+      b = normalizeDateFields(req.body ?? {}),
+      q = normalizeDateFields(req.query as Row);
     if (path === "/shops/register" && req.method === "POST") {
       check(
         !identity.invoraInviteShop,
@@ -75,6 +85,23 @@ app.use(async (req, res) => {
       return;
     }
     const actor = await context(identity.uid);
+    signedInActor = actor;
+    if(path==='/auth/staff-change-password' && req.method==='POST') {
+      res.json(await changeStaffPassword(actor,b));return;
+    }
+    check(!actor.requiresPasswordChange || path==='/me','Change your temporary password before opening shop records.',428);
+    if(/^\/users\/[^/]+\/password$/.test(path) && req.method==='POST') {
+      res.json(await resetStaffPassword(actor,path.split('/')[2],b,req.get('Idempotency-Key')??b.requestKey));return;
+    }
+
+    if (path === "/workbook/prepare" && req.method === "POST") {
+      const {prepareWorkbook}=await import("./workbook-connection.js");
+      res.json(await prepareWorkbook(actor,identity.email ?? "",{...b,requestOrigin:req.get("origin")}));return;
+    }
+    if (path === "/workbook/connect" && req.method === "POST") {
+      const {finalizeWorkbook}=await import("./workbook-connection.js");
+      res.json(await finalizeWorkbook(actor,identity.email ?? "",b));return;
+    }
     if (path === "/recovery/export" && req.method === "POST") {
       check(
         actor.isOwner,
@@ -222,14 +249,8 @@ app.use(async (req, res) => {
                 ? "Reversed payment receipt"
                 : "Payment receipt",
               shop,
-              [payment],
-              [
-                { key: "businessDate", label: "Date", width: 80 },
-                { key: "partyName", label: "Customer / supplier", width: 180 },
-                { key: "amount", label: "Amount INR", width: 100 },
-                { key: "method", label: "Method", width: 60 },
-                { key: "reference", label: "Reference", width: 107 },
-              ],
+              paymentReceiptRows(payment),
+              paymentReceiptColumns,
             );
           }
           if (path.startsWith("/repairs/") && path.endsWith("/pdf")) {
@@ -376,6 +397,8 @@ app.use(async (req, res) => {
                     { key: "debit", label: "Given INR", width: 95 },
                     { key: "credit", label: "Received INR", width: 95 },
                   ],
+            undefined,
+            { repeatHeaders: !path.includes('call-sheet') },
           );
         });
         res
@@ -413,13 +436,24 @@ app.use(async (req, res) => {
           b.password.length <= 128,
         "Use a staff password of at least 12 characters.",
       );
+      const phone=staffPhone(b.phone,true);
       const support = supportPolicy(b);
+      await read(actor,async u=>{
+        check(Array.isArray(b.permissions) && b.permissions.every((p:string)=>PERMISSIONS.includes(p)), 'Unknown staff permission.');
+        check(Array.isArray(b.branchIds) && b.branchIds.length>0,'Assign at least one branch.');
+        for(const branchId of b.branchIds) await u.get(`branches/${branchId}`);
+      });
+      const alias=await db().doc(phoneAliasPath(phone)).get();
+      if(alias.exists) check(alias.get('shopId')===actor.shopId,'This staff phone is already assigned.',409);
       const key = req.get("Idempotency-Key") ?? b.requestKey;
       check(key, "A request key is required.");
       const uid = `staff-${hash([actor.shopId, key]).slice(0, 40)}`;
+      check(!alias.exists || alias.get('uid')===uid,'This staff phone is already assigned.',409);
+      check(money(b.discountLimitPercent??'0')<=10000,'Discount limit must be between 0 and 100 percent.');
       const fingerprint = hash([
         email,
         b.displayName,
+        phone,
         b.permissions,
         b.branchIds,
         b.supportReadOnly??false,
@@ -455,8 +489,11 @@ app.use(async (req, res) => {
       const safe = {
         ...support,
         login: email,
+        phone,
+        requiresPasswordChange:true,
         displayName: b.displayName,
-        permissions: b.permissions,
+        permissions: b.permissions.filter((p:string)=>p!=='ledger.adjust' && (p!=='lenden.collect' || b.lendenCollectionEnabled === true)),
+        lendenCollectionEnabled: b.lendenCollectionEnabled === true,
         branchIds: b.branchIds,
         discountLimitPercent: String(b.discountLimitPercent ?? "0"),
         requiresInventoryApproval: b.requiresInventoryApproval === true,
@@ -486,6 +523,7 @@ app.use(async (req, res) => {
           "Staff belongs to a different shop.",
           409,
         );
+        await bindStaffPhone(u,uid,phone);
         const row = { ...safe, id: uid, email, isOwner: false, isActive: true };
         u.put(`members/${uid}`, row);
         u.tx.set(
@@ -534,12 +572,19 @@ app.use(async (req, res) => {
               10000,
             "Discount limit must be between 0 and 100 percent.",
           );
+          if(b.expectedRevision!==undefined) check(b.expectedRevision===old.revision,'Staff access changed. Reopen the staff member before saving.',409);
+          check(Array.isArray(b.branchIds) && b.branchIds.length>0,'Assign at least one branch.');
+          const phone=b.phone===undefined?String(old.phone??''):staffPhone(b.phone);
+          await bindStaffPhone(u,uid,phone,String(old.phone??''));
           u.put(`members/${uid}`, {
             ...old,
+            phone,
+            displayName:b.displayName===undefined?old.displayName:text(b.displayName,120),
             ...(b.isActive === false && old.supportReadOnly && b.supportReadOnly !== false
               ? {supportReadOnly:true,accessExpiresAtUtc:old.accessExpiresAtUtc,accessExpiresAtMillis:old.accessExpiresAtMillis}
               : supportPolicy({...b,supportReadOnly:b.supportReadOnly ?? old.supportReadOnly,accessExpiresAtUtc:b.accessExpiresAtUtc ?? old.accessExpiresAtUtc})),
-            permissions: b.permissions,
+            permissions: b.permissions.filter((p:string)=>p!=='ledger.adjust' && (p!=='lenden.collect' || b.lendenCollectionEnabled === true)),
+        lendenCollectionEnabled: b.lendenCollectionEnabled === true,
             branchIds: b.branchIds,
             isActive: b.isActive === true,
             discountLimitPercent: String(
@@ -563,6 +608,15 @@ app.use(async (req, res) => {
       ),
     );
   } catch (e: any) {
+    let ownerReviewId: string | undefined;
+    if (e instanceof CollectionAccessDenied && signedInActor) {
+      try {
+        const review = await recordBlockedCollection(signedInActor, e, req.get('Idempotency-Key'));
+        ownerReviewId = review.id;
+      } catch {
+        console.error('Could not record blocked collection review', {shopId: signedInActor.shopId, actorId: signedInActor.id});
+      }
+    }
     const status =
       e instanceof Problem
         ? e.status
@@ -575,6 +629,7 @@ app.use(async (req, res) => {
           ? "Invora could not confirm this request. Check Pending actions before retrying."
           : e.message,
       detail: status === 500 ? undefined : e.message,
+      ...(ownerReviewId ? {ownerReviewId, ownerNotified: true} : {}),
     });
     if (status === 500)
       console.error("Invora request failed", {

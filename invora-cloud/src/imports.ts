@@ -1,3 +1,4 @@
+import {normalizeDateFields} from "./date-presentation.js";
 import { check, date, decimal, money, type Row } from "./core.js";
 
 export function parseCsv(source: string): Row[] {
@@ -63,9 +64,9 @@ export function validateImport(source: string): Row {
       check(/^\d{10,15}$/.test(r.phone), "Enter a valid phone.");
       const amount = money(r.amount);
       check(amount > 0, "Amount must be greater than zero.");
-      const original = date(r.originalDate);
-      if (r.dueDate) date(r.dueDate);
-      if (r.promiseDate) date(r.promiseDate);
+      const original = date(normalizeDateFields(r).originalDate);
+      if (r.dueDate) r.dueDate = date(normalizeDateFields(r).dueDate);
+      if (r.promiseDate) r.promiseDate = date(normalizeDateFields(r).promiseDate);
       rows.push({ ...r, amount: decimal(amount), businessDate: original });
       total += amount;
     } catch (e: any) {

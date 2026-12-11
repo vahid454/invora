@@ -20,6 +20,41 @@ class Workspace extends ChangeNotifier {
   bool loading = true, closed = false;
   String? error;
   int revision = 0, refreshRevision = 0;
+  int pendingOwnerReviews = 0;
+  String _reviewSignature = '';
+  Future<void>? _reviewLoading;
+  Future<void> refreshOwnerReviews() async {
+    if (closed || loading || error != null || api.user?.owner != true) return;
+    if (_reviewLoading != null) return _reviewLoading;
+    final request = _loadOwnerReviews();
+    _reviewLoading = request;
+    try {
+      await request;
+    } finally {
+      if (identical(_reviewLoading, request)) _reviewLoading = null;
+    }
+  }
+
+  Future<void> _loadOwnerReviews() async {
+    try {
+      final scope = branchId;
+      final row = Record(
+        jsonOf(await api.get('/approvals/status', query: query())),
+      );
+      if (closed || scope != branchId) return;
+      final signature =
+          '$scope-${row.integer('pending')}-${row.text('latestAtUtc')}';
+      if (_reviewSignature != signature) {
+        _reviewSignature = signature;
+        pendingOwnerReviews = row.integer('pending');
+        refreshRevision++;
+        notifyListeners();
+      }
+    } catch (_) {
+      /* Retain the last confirmed count; the review page has retry controls. */
+    }
+  }
+
   final DateTime Function() clock;
   DateTime? _lastRevalidation;
   Workspace(this.api, {DateTime Function()? clock})
@@ -40,6 +75,22 @@ class Workspace extends ChangeNotifier {
 
   RetailUser get user => api.user!;
   bool can(String code) => api.user?.can(code) == true;
+  bool get canCollectCustomerDues =>
+      user.owner ||
+      (user.lendenCollectionEnabled &&
+          [
+            'lenden.collect',
+            'payments.create',
+            'customers.view',
+            'customers.credit.view',
+          ].every(can));
+  bool get canFollowUpLenDen =>
+      user.owner || (can('customers.manage') && can('customers.credit.view'));
+  bool get canCreateLenDen =>
+      user.owner ||
+      (can('payments.create') &&
+          can('customers.view') &&
+          (can('lenden.create') || can('sales.create')));
   String get branchName =>
       branches.where((b) => b.id == branchId).firstOrNull?.name ??
       'Select branch';
@@ -145,6 +196,7 @@ class Workspace extends ChangeNotifier {
       method: method,
     );
     changed();
+    unawaited(refreshOwnerReviews());
     return result;
   }
 
@@ -176,19 +228,35 @@ class ListModel extends ChangeNotifier {
   String? error;
   Timer? _search;
   ListModel(this.workspace, this.path, {this.filters = const {}});
-  Future<void> load() => lastLoad = _load();
+  Future<void> load() => _closed ? Future.value() : lastLoad = _load();
   Future<void> _load() async {
     final generation = ++_generation;
+    final requestedPage = page, requestedSize = size;
     loading = true;
     error = null;
     if (!_closed) notifyListeners();
     try {
       final result = await workspace.api.get(
         path,
-        query: workspace.query({...filters, 'page': page, 'pageSize': size}),
+        query: workspace.query({
+          ...filters,
+          'page': requestedPage,
+          'pageSize': requestedSize,
+        }),
       );
       if (_closed || generation != _generation) return;
-      data = PageResult.from(result);
+      final next = PageResult.from(result);
+      final lastPage = ((next.total + requestedSize - 1) ~/ requestedSize)
+          .clamp(1, 1 << 31);
+      if (requestedPage > lastPage) {
+        // A payment or status filter may remove the final row on the last page.
+        // Stay as close as possible to the current page instead of showing an
+        // empty, out-of-range page or returning every edit to page one.
+        page = lastPage;
+        await _load();
+        return;
+      }
+      data = next;
       hasLoaded = true;
       lastLoadedAt = DateTime.now();
     } catch (e) {

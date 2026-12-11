@@ -153,7 +153,7 @@ test("A4 and CSV show each source original and remaining amounts with global ori
   assert.equal(csv[0]["Original amount INR"], "2500.00");
   assert.equal(csv[0]["Remaining for this entry INR"], "1000.00");
 });
-test("large collection notes continue on headed A4 pages instead of overflowing table cells", async () => {
+test("large collection notes continue on A4 pages with first-page headings instead of overflowing cells", async () => {
   const r = query()[0];
   r.origins[0].note =
     "A long collection note with clear source details. ".repeat(150);
@@ -162,6 +162,8 @@ test("large collection notes continue on headed A4 pages instead of overflowing 
     { tradeName: "TEST SHOP" },
     collectionRows([r]),
     collectionColumns,
+    undefined,
+    {repeatHeaders:false},
   );
   const pages = (bytes.toString("latin1").match(/\/Type \/Page\b/g) ?? [])
     .length;
@@ -203,8 +205,14 @@ test("running balances include earlier receipts before search, dates and paginat
 test("collection exports carry active promise, next contact and outcome without losing original sources",()=>{
  const r={...query()[0],promiseDate:'2026-12-10',nextContactDate:'2026-12-08',lastOutcome:'Unreachable'};
  const rows=collectionRows([r]);
- assert.match(rows[0].details,/Next contact: 2026-12-08/);
- assert.match(rows[0].details,/Promise: 2026-12-10/);
+ assert.match(rows[0].details,/Next contact: 08\/12\/2026/);
+ assert.match(rows[0].details,/Promise: 10\/12\/2026/);
  const csv=exportRecordRows('/lenden/accounts/export',[r]);
  assert.equal(csv[0]['Next contact date'],'2026-12-08');
+});
+
+
+test('a date-only promise preserves the previous nonempty note',()=>{
+ const result=followupState([{id:'n',kind:'Note',note:'Earlier customer note',createdAtUtc:'2026-12-08'}, {id:'p',kind:'Promise',note:'',promiseDate:'2026-12-20',createdAtUtc:'2026-12-09'}]);
+ assert.equal(result.promiseDate,'2026-12-20');assert.equal(result.latestNote,'Earlier customer note');
 });

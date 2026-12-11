@@ -1,3 +1,4 @@
+import {presentationDate} from './date-presentation.js';
 import { followupState } from "./ledger-query.js";
 import {
   check,
@@ -442,8 +443,8 @@ export async function businessGet(
     ))
       add(
         r.id,
-        "Owner approval needed",
-        `${r.kind} · ${r.requesterName}`,
+        r.kind === 'CollectionAttempt' ? 'Staff collection attempt' : "Owner approval needed",
+        r.kind === 'CollectionAttempt' ? `${r.requesterName} tried to ${r.operation === 'Payout reversal' ? 'reverse a payout of' : 'receive'} INR ${r.amount} ${r.operation === 'Payout reversal' ? 'for' : 'from'} ${r.customerName}` : `${r.kind} · ${r.requesterName}`,
         "approvals",
         r.id,
       );
@@ -451,7 +452,7 @@ export async function businessGet(
       (s) => s.status === "Completed",
     ))
       if (r.items?.some((i: Row) => money(i.taxable) < money(i.cost)))
-        add(r.id, "Sale below recorded cost", r.number, "invoice", r.id);
+        add(r.id, "Sale below recorded cost", `${r.number} · ${r.customerSnapshot?.name??"Customer"} · total INR ${r.total}`, "invoice", r.id);
     for (const r of scope(u, await u.list("balances"), q).filter(
       (b) => b.quantity < 0,
     ))
@@ -461,18 +462,20 @@ export async function businessGet(
         `${r.description ?? r.productVariantId} · ${r.quantity}`,
         "stock",
       );
-    for (const r of scope(u, await u.list("corrections"), q)
-      .sort((a, b) =>
-        String(b.createdAtUtc).localeCompare(String(a.createdAtUtc)),
-      )
-      .slice(0, 20))
-      add(
-        r.id,
-        "Stock details corrected",
-        r.reason ?? "Review correction",
-        "device",
-        r.unitId,
-      );
+    const people = new Map((await u.list('parties')).map(p=>[p.id,p]));
+    const products = new Map((await u.list('products')).map(p=>[p.id,p]));
+    for (const r of scope(u, await u.list('corrections'), q)
+      .sort((a,b)=>String(b.createdAtUtc).localeCompare(String(a.createdAtUtc))).slice(0,20)) {
+      const financial=['LenDenEntry','LenDenNote'].includes(r.kind);
+      const party=people.get(r.partyId), product=products.get(r.productVariantId??r.before?.productVariantId??r.after?.productVariantId);
+      const subject=financial?(party?.name??'Customer'):(product?.name??r.after?.name??r.before?.name??r.before?.imei1??'Stock item');
+      alerts.push({id:r.id,title:r.kind==='LenDenNote'?'LenDen note corrected':r.kind==='LenDenEntry'?'LenDen entry corrected':r.kind==='ProductMetadata'?'Product details corrected':'Device details corrected',
+        detail:[subject,r.actorName?`By ${r.actorName}`:'',r.reason].filter(Boolean).join(' · '),
+        target:financial?'customer':r.unitId?'device':'stock',sourceId:financial?r.partyId:r.unitId??'',
+        recordedAtUtc:r.createdAtUtc,reason:r.reason??'',subject,
+        before:r.before?{businessDate:r.before.businessDate??'',amount:r.before.debit??'',note:r.before.note??'',name:r.before.name??'',brand:r.before.brand??'',model:r.before.model??'',hsn:r.before.hsn??'',sellingPrice:r.before.sellingPrice??'',imei:r.before.imei1??'',color:r.before.color??'',ram:r.before.ram??'',storage:r.before.storage??''}:null,
+        after:r.after?{businessDate:r.after.businessDate??'',amount:r.after.debit??'',note:r.after.note??'',name:r.after.name??'',brand:r.after.brand??'',model:r.after.model??'',hsn:r.after.hsn??'',sellingPrice:r.after.sellingPrice??'',imei:r.after.imei1??'',color:r.after.color??'',ram:r.after.ram??'',storage:r.after.storage??''}:null});
+    }
     const accounts = scope(u, await u.list("accounts"), q),
       parties = await u.list("parties");
     const notes = scope(u, await u.list("followups"), q);
@@ -494,7 +497,7 @@ export async function businessGet(
         add(
           `promise-${account.id}`,
           "Overdue promise",
-          `${party?.name ?? "Customer"} · ${state.promiseDate}`,
+          `${party?.name ?? "Customer"} · promised ${presentationDate(state.promiseDate)} · pending INR ${account.netBalance}${state.latestNote ? ` · ${state.latestNote}` : ""}`,
           "customer",
           account.partyId,
         );

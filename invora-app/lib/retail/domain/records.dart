@@ -5,6 +5,17 @@ export '../../invora/domain/ledger.dart' show BusinessDate;
 
 typedef Json = Map<String, dynamic>;
 
+String customerContactStatusLabel(String status) =>
+    const {
+      'Clear': 'Contact allowed',
+      'DoNotContact': 'Do not contact',
+      'Blocked': 'Blocked',
+      'Blacklist': 'Blocked',
+      'Defaulter': 'Defaulter',
+      'Fraud': 'Fraud concern',
+    }[status] ??
+    (status.isEmpty ? 'Contact allowed' : status);
+
 /// Server DTO boundary. Decimal fields arrive as strings, never binary-money
 /// calculations; fields absent because of permissions remain absent, not zero.
 class Record {
@@ -64,13 +75,15 @@ class PageResult {
 
 class RetailUser {
   final String id, login, name;
-  final bool owner;
+  final bool owner, requiresPasswordChange, lendenCollectionEnabled;
   final List<String> permissions, branches;
   const RetailUser({
     required this.id,
     required this.login,
     required this.name,
     required this.owner,
+    this.requiresPasswordChange = false,
+    this.lendenCollectionEnabled = false,
     required this.permissions,
     required this.branches,
   });
@@ -81,6 +94,8 @@ class RetailUser {
       login: r.text('login'),
       name: r.text('displayName'),
       owner: r.flag('isOwner'),
+      requiresPasswordChange: r.flag('requiresPasswordChange'),
+      lendenCollectionEnabled: r.flag('lendenCollectionEnabled'),
       permissions: r.strings('permissions'),
       branches: r.strings('branchIds'),
     );

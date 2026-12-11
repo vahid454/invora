@@ -1,3 +1,4 @@
+import {activityChange,activityTitle} from './activity.js';
 import {verifiedLicenseOwner} from './license-access.js';
 import {assertLicensed,licenseStatus} from './licensing-policy.js';
 import {activeAccess} from './access-policy.js';
@@ -14,6 +15,7 @@ export const db = () => getFirestore();
 export class UnitOfWork {
   private writes: { path: string; value: Row; merge: boolean }[] = [];
   private cache = new Map<string, Row | null>();
+  private originals = new Map<string, Row | null>();
   private lists = new Map<string, Row[]>();
   readonly clock = now();
   readonly readMetrics = {queries: 0, documents: 0, cacheHits: 0, localHits: 0};
@@ -31,11 +33,13 @@ export class UnitOfWork {
     return db().doc(`shops/${this.shopId}/${path}`);
   }
   async get(path: string, required = true): Promise<Row | null> {
+    check(!this.actor.requiresPasswordChange,'Change your temporary password before opening shop records.',428);
     const pending = this.writes.findLast((w) => w.path === path);
     if (pending) return pending.value;
     if (!this.cache.has(path)) {
       const d = await this.tx.get(this.ref(path));
       this.cache.set(path, d.exists ? { ...d.data(), id: d.id } : null);
+      if(!this.originals.has(path))this.originals.set(path,structuredClone(this.cache.get(path)!));
     }
     const value = this.cache.get(path)!;
     if (required) check(value, "This record was not found in your shop.", 404);
@@ -46,10 +50,15 @@ export class UnitOfWork {
     field?: string,
     value?: string,
   ): Promise<Row[]> {
+    check(!this.actor.requiresPasswordChange,'Change your temporary password before opening shop records.',428);
     const listKey = JSON.stringify([collection, field ?? null, value ?? null]);
     const remember = (rows: Row[]) => {
       this.lists.set(listKey, structuredClone(rows));
-      for (const r of rows) this.cache.set(`${collection}/${r.id}`, r);
+      for (const r of rows) {
+        const path=`${collection}/${r.id}`;
+        this.cache.set(path, r);
+        if(!this.originals.has(path))this.originals.set(path,structuredClone(r));
+      }
       return rows;
     };
     const local = this.lists.get(listKey);
@@ -108,6 +117,23 @@ export class UnitOfWork {
       "Your role does not allow this action.",
       403,
     );
+  }
+  activityEvidence():Row {
+    const all=this.writes.map(w=>{
+      const named={...w.value};
+      const party=this.cache.get(`parties/${named.partyId??named.customerId}`);
+      const product=this.cache.get(`products/${named.productVariantId}`);
+      if(party)named._auditSubject=party.name;
+      if(product)named._auditSubject=[product.name??product.description,named.imei1??named.serial].filter(Boolean).join(' · ');
+      return activityChange(w.path,this.originals.get(w.path),named);
+    }).filter((r):r is Row=>r!==null);
+    const changes:Row[]=[];let bytes=0;
+    for(const item of all) {
+      const size=Buffer.byteLength(JSON.stringify(item));
+      if(bytes+size>200000 || changes.length>=40)break;
+      changes.push(item);bytes+=size;
+    }
+    return {changes,detailsLimited:changes.length<all.length};
   }
   branch(branchId: unknown) {
     check(
@@ -223,6 +249,7 @@ export async function command(
       503,
     );
     activeAccess(member.data()!);
+    check(!member.get('requiresPasswordChange'),'Change your temporary password before opening shop records.',428);
     check(!member.get('supportReadOnly'), 'Read-only support cannot post changes.', 403);
     if (existing.exists) {
       check(
@@ -248,6 +275,8 @@ export async function command(
     const revision = Number(shop.get("revision") ?? 0) + 1;
     u.create("audit", {
       action: route,
+      title: activityTitle(route),
+      ...u.activityEvidence(),
       resourceId: response?.id ?? "",
       branchId: body.branchId ?? null,
     });

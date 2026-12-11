@@ -121,7 +121,10 @@ class _ShopLicensePageState extends State<ShopLicensePage>
       );
       final uri = Uri.parse(order.text('checkoutUrl'));
       if (uri.scheme != 'https' ||
-          uri.host != 'smartplaza-12656.web.app' ||
+          !{
+            'invora-shop.web.app',
+            'smartplaza-12656.web.app',
+          }.contains(uri.host) ||
           !uri.path.startsWith('/api/v1/licensing/checkout/')) {
         throw const FormatException(
           'The checkout address could not be verified. Contact support.',
@@ -148,7 +151,7 @@ class _ShopLicensePageState extends State<ShopLicensePage>
     title: 'License & renewal',
     busy: busy,
     body: ResourceView(
-      key: ValueKey(refresh),
+      refreshToken: refresh,
       load: load,
       builder: (ctx, raw, reload) {
         final l = Record(jsonOf(raw)),

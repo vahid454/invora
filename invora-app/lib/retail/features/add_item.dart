@@ -204,6 +204,7 @@ class _AddItemPageState extends State<AddItemPage> {
   }
 
   Future<void> load() async {
+    setState(() => error = null);
     try {
       await widget.w.catalog();
       if (!mounted) return;
@@ -600,6 +601,12 @@ class _AddItemPageState extends State<AddItemPage> {
       children: [
         FormDraftStatus(draft: recovery),
         if (error != null) InfoBox(error!, error: true),
+        if (!ready && error != null)
+          OutlinedButton.icon(
+            onPressed: load,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Retry loading item form'),
+          ),
         if (!ready && error == null) const LinearProgressIndicator(),
         if (ready)
           Form(

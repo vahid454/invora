@@ -148,7 +148,14 @@ String inr(Money value) => NumberFormat.currency(
 ).format(value.paise / 100);
 String displayDate(String value) {
   final d = DateTime.tryParse(value);
-  return d == null ? 'Not set' : DateFormat('dd MMM yyyy').format(d);
+  return d == null ? 'Not set' : DateFormat('dd/MM/yyyy').format(d);
+}
+
+String displayDateTime(String value) {
+  final d = DateTime.tryParse(value);
+  return d == null
+      ? value
+      : '${DateFormat('dd/MM/yyyy HH:mm').format(d)}${d.isUtc ? ' UTC' : ''}';
 }
 
 String? requiredValue(String? v) =>
@@ -471,8 +478,16 @@ class Tag extends StatelessWidget {
               'Paid',
             ].contains(label)
             ? Pro.green
-            : ['Blocked', 'Fraud', 'Cancelled', 'Disabled'].contains(label)
+            : [
+                'Blocked',
+                'Fraud',
+                'Defaulter',
+                'Cancelled',
+                'Disabled',
+              ].contains(label)
             ? Pro.red
+            : label == 'DoNotContact'
+            ? Pro.amber
             : Pro.blue);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
@@ -481,7 +496,11 @@ class Tag extends StatelessWidget {
         borderRadius: BorderRadius.circular(7),
       ),
       child: Text(
-        label == 'InStock' ? 'In stock' : label,
+        label == 'InStock'
+            ? 'In stock'
+            : label == 'DoNotContact'
+            ? 'Do not contact'
+            : label,
         style: TextStyle(color: c, fontWeight: FontWeight.w700, fontSize: 11),
       ),
     );
@@ -636,8 +655,12 @@ class MenuTile extends StatelessWidget {
 
 void toast(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
-Future<T?> navigate<T>(BuildContext context, Widget page) =>
-    Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page));
+Future<T?> navigate<T>(BuildContext context, Widget page) {
+  // Do not restore an old search/filter focus on return and scroll back to it.
+  FocusManager.instance.primaryFocus?.unfocus();
+  return Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page));
+}
+
 Future<bool> confirm(
   BuildContext context,
   String title,

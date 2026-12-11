@@ -24,10 +24,31 @@ class CloudGateway extends ApiGateway {
   }
   @override
   Future<void> login(String login, String password) async {
-    await auth.signInWithEmailAndPassword(
-      email: login.trim(),
-      password: password,
-    );
+    var email = login.trim();
+    if (!email.contains('@')) {
+      final response = await client
+          .post(
+            uri('/auth/staff-phone-login', const {}),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'phone': email,
+              'password': password,
+              'apiKey': auth.app.options.apiKey,
+            }),
+          )
+          .timeout(timeout);
+      final result = jsonOf(jsonDecode(response.body));
+      if (response.statusCode != 200) {
+        throw RetailFailure(
+          result['detail']?.toString() ??
+              result['title']?.toString() ??
+              'Email / phone or password is incorrect.',
+          status: response.statusCode,
+        );
+      }
+      email = result['email'] as String;
+    }
+    await auth.signInWithEmailAndPassword(email: email, password: password);
     await loadProfile();
   }
 
@@ -43,6 +64,7 @@ class CloudGateway extends ApiGateway {
     }
     await auth.currentUser!.getIdToken(true);
     try {
+      invalidateReads();
       acceptExternalUser(RetailUser.from(jsonOf(await get('/me'))));
     } on RetailFailure catch (e) {
       if (e.status != 428) rethrow;
@@ -94,6 +116,19 @@ class CloudGateway extends ApiGateway {
       if (u == null || u.email == null) {
         throw const RetailFailure('Please sign in again.');
       }
+      if (user?.owner == false) {
+        await preview('/auth/staff-change-password', {
+          'currentPassword': body['currentPassword'],
+          'newPassword': body['newPassword'],
+          'apiKey': auth.app.options.apiKey,
+        });
+        await auth.signInWithEmailAndPassword(
+          email: u.email!,
+          password: body['newPassword'] as String,
+        );
+        await loadProfile();
+        return null;
+      }
       await u.reauthenticateWithCredential(
         EmailAuthProvider.credential(
           email: u.email!,
@@ -108,6 +143,9 @@ class CloudGateway extends ApiGateway {
       return null;
     }
     // Staff passwords never enter the protected pending business-command queue.
+    if (RegExp(r'^/users/[^/]+/password$').hasMatch(path)) {
+      return preview(path, {...body, 'requestKey': key});
+    }
     if (path == '/users/' || path == '/users') {
       return preview('/staff/create', {...body, 'requestKey': key});
     }

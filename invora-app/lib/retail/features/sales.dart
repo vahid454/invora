@@ -11,6 +11,7 @@ import '../../inovra/domain/shop_models.dart' show newCommandId;
 import 'inventory.dart';
 import '../application/form_draft.dart';
 import 'parties.dart';
+import 'billing_recipient.dart';
 import 'used_phones.dart';
 import 'quotations.dart';
 import 'settings_staff.dart';
@@ -50,7 +51,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
   final List<SaleCartLine> cart = [];
   int selectionRevision = 0;
   Record? customer, quote;
-  Json? reviewed, exchange;
+  Json? reviewed, exchange, billingDetails;
   String date = today(), provider = '', draft = '';
   String? due, error, supplyState;
   String validUntil = day(DateTime.now().add(const Duration(days: 7)));
@@ -87,6 +88,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
       'keyId': keyId,
       'draftId': draft,
       'customerId': customer?.id,
+      'billingDetails': billingDetails,
       'date': date,
       'due': due,
       'provider': provider,
@@ -157,6 +159,9 @@ class _CheckoutPageState extends State<CheckoutPage> {
       keyId = value['keyId'] as String;
       draft = value['draftId']?.toString() ?? '';
       customer = contact;
+      billingDetails = value['billingDetails'] == null
+          ? null
+          : jsonOf(value['billingDetails']);
       cart.clear();
       cart.addAll(recovered);
       date = value['date']?.toString() ?? today();
@@ -185,7 +190,15 @@ class _CheckoutPageState extends State<CheckoutPage> {
     setState(() => busy = true);
     try {
       final body = Record(widget.quotationRequest!);
-      customer = await widget.w.detail('/customers/${body.text('customerId')}');
+      final rawCustomer = await widget.w.detail(
+        '/customers/${body.text('customerId')}',
+      );
+      customer = rawCustomer.child('party').id.isNotEmpty
+          ? rawCustomer.child('party')
+          : rawCustomer;
+      billingDetails = body.json['billingDetails'] == null
+          ? null
+          : jsonOf(body.json['billingDetails']);
       provider = body.child('finance').text('provider');
       down.text = body.child('finance').money('customerDownPayment').decimal;
       reference.text = body.child('finance').text('reference');
@@ -313,11 +326,71 @@ class _CheckoutPageState extends State<CheckoutPage> {
 
   String get selectedSupplyState {
     if (supplyState != null) return supplyState!;
-    final gst = customer?.text('gstin') ?? '';
+    final recipient = billingDetails == null
+        ? customer
+        : Record(billingDetails!);
+    final gst = recipient?.text('gstin') ?? '';
     final state = gst.length >= 2
         ? gst.substring(0, 2)
-        : customer?.text('stateCode') ?? '';
+        : recipient?.text('stateCode') ?? '';
     return state.isEmpty ? widget.w.billing.text('stateCode') : state;
+  }
+
+  Future<void> editBilling() async {
+    if (customer == null) return;
+    final value = await navigate<Json>(
+      context,
+      BillingRecipientEditor(
+        w: widget.w,
+        initial:
+            billingDetails ??
+            {
+              ...customer!.json,
+              'stateCode': customer!.text(
+                'stateCode',
+                widget.w.billing.text('stateCode'),
+              ),
+            },
+      ),
+    );
+    if (value != null && mounted) {
+      setState(() {
+        billingDetails = value;
+        supplyState = null;
+        quote = null;
+        reviewed = null;
+      });
+    }
+  }
+
+  Future<void> saveBillingProfile() async {
+    if (customer == null || billingDetails == null || busy) return;
+    setState(() => busy = true);
+    try {
+      final result = Record(
+        jsonOf(
+          await widget.w.command(
+            '/customers/${customer!.id}/billing-profiles',
+            {'billingDetails': billingDetails},
+          ),
+        ),
+      );
+      if (mounted) {
+        setState(() {
+          customer = Record({
+            ...customer!.json,
+            'billingProfiles': result.json['profiles'],
+          });
+          quote = null;
+          reviewed = null;
+        });
+      }
+      if (mounted) toast(context, 'Billing recipient saved for this customer.');
+    } catch (e) {
+      if (mounted) setState(() => error = failureMessage(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> review() async {
@@ -350,6 +423,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
       final body = {
         ...order.toJson(widget.w.billing.text('stateCode')),
         'note': note.text.trim(),
+        if (billingDetails != null) 'billingDetails': billingDetails,
         if (widget.quotation) 'validUntil': validUntil,
         if (widget.quotation && widget.quotationId != null)
           'revisionOf': widget.quotationId,
@@ -598,7 +672,9 @@ class _CheckoutPageState extends State<CheckoutPage> {
                               if (c != null && mounted) {
                                 setState(() {
                                   customer = c;
+                                  billingDetails = null;
                                   supplyState = null;
+                                  reviewed = null;
                                   quote = null;
                                 });
                               }
@@ -616,6 +692,92 @@ class _CheckoutPageState extends State<CheckoutPage> {
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
+                    if (customer != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Bill to',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        billingDetails == null
+                            ? 'Same as customer account'
+                            : '${billingDetails!['businessName']?.toString().isNotEmpty == true ? billingDetails!['businessName'] : billingDetails!['name']} · ${billingDetails!['phone'] ?? ''}',
+                      ),
+                      if (customer!.records('billingProfiles').isNotEmpty)
+                        DropdownButtonFormField<String>(
+                          key: ValueKey(
+                            'billing-profiles-${customer!.id}-${billingDetails.toString()}',
+                          ),
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Saved billing recipients',
+                          ),
+                          items: customer!
+                              .records('billingProfiles')
+                              .map(
+                                (p) => DropdownMenuItem(
+                                  value: p.id,
+                                  child: Text(
+                                    '${p.text('businessName').isEmpty ? p.name : p.text('businessName')} · ${p.text('phone')}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: draft.isNotEmpty
+                              ? null
+                              : (id) => setState(() {
+                                  billingDetails = Map.of(
+                                    customer!
+                                        .records('billingProfiles')
+                                        .firstWhere((p) => p.id == id)
+                                        .json,
+                                  )..remove('id');
+                                  supplyState = null;
+                                  quote = null;
+                                  reviewed = null;
+                                }),
+                        ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: draft.isNotEmpty ? null : editBilling,
+                            icon: const Icon(Icons.badge_outlined, size: 18),
+                            label: const Text('Different name / GST details'),
+                          ),
+                          if (billingDetails != null)
+                            TextButton(
+                              onPressed: draft.isNotEmpty
+                                  ? null
+                                  : () => setState(() {
+                                      billingDetails = null;
+                                      supplyState = null;
+                                      quote = null;
+                                      reviewed = null;
+                                    }),
+                              child: const Text('Use account details'),
+                            ),
+                          if (billingDetails != null &&
+                              widget.w.can('customers.manage'))
+                            TextButton.icon(
+                              onPressed: draft.isNotEmpty || busy
+                                  ? null
+                                  : saveBillingProfile,
+                              icon: const Icon(
+                                Icons.bookmark_add_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Save recipient'),
+                            ),
+                        ],
+                      ),
+                      if (billingDetails != null)
+                        Text(
+                          'Customer account: ${customer!.name}. Any unpaid amount stays in this customer’s LenDen.',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                    ],
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       key: ValueKey('supply-${customer?.id}-$supplyState'),
@@ -907,6 +1069,48 @@ class _CheckoutPageState extends State<CheckoutPage> {
                   ),
               ],
               if (quote != null) ...[
+                Panel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Invoice recipient review',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      KeyValue('Customer account', customer?.name ?? ''),
+                      KeyValue(
+                        'Bill to',
+                        quote!
+                                .child('billToSnapshot')
+                                .text('businessName')
+                                .isNotEmpty
+                            ? quote!
+                                  .child('billToSnapshot')
+                                  .text('businessName')
+                            : quote!
+                                  .child('billToSnapshot')
+                                  .text('name', customer?.name ?? ''),
+                      ),
+                      if (quote!
+                          .child('billToSnapshot')
+                          .text('phone')
+                          .isNotEmpty)
+                        KeyValue(
+                          'Invoice phone',
+                          quote!.child('billToSnapshot').text('phone'),
+                        ),
+                      if (quote!
+                          .child('billToSnapshot')
+                          .text('gstin')
+                          .isNotEmpty)
+                        KeyValue(
+                          'Recipient GSTIN',
+                          quote!.child('billToSnapshot').text('gstin'),
+                        ),
+                    ],
+                  ),
+                ),
+
                 const Section('Invoice review'),
                 Panel(
                   child: Column(
@@ -1205,6 +1409,28 @@ class InvoiceDetail extends StatelessWidget {
                 ],
               ),
             ),
+            const SizedBox(height: 12),
+            if (r.child('billToSnapshot').json.isNotEmpty)
+              Panel(
+                child: Column(
+                  children: [
+                    KeyValue(
+                      'Bill to',
+                      r.child('billToSnapshot').text('businessName').isEmpty
+                          ? r.child('billToSnapshot').name
+                          : r.child('billToSnapshot').text('businessName'),
+                    ),
+                    KeyValue(
+                      'Invoice phone',
+                      r.child('billToSnapshot').text('phone'),
+                    ),
+                    KeyValue(
+                      'Customer account',
+                      r.child('customerSnapshot').name,
+                    ),
+                  ],
+                ),
+              ),
             const SizedBox(height: 16),
             if (r.text('status') == 'Draft')
               DraftPost(w: w, path: '/sales/$id/complete', onDone: reload),
@@ -1226,7 +1452,9 @@ class InvoiceDetail extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: InfoBox(n.text('note')),
               ),
-            if (r.text('status') == 'Completed' && w.can('customers.manage'))
+            if (r.text('status') == 'Completed' &&
+                w.user.owner &&
+                w.can('customers.manage'))
               OutlinedButton.icon(
                 onPressed: () async {
                   await navigate(c, InvoiceNotePage(w: w, id: id));
@@ -1286,7 +1514,9 @@ class InvoiceDetail extends StatelessWidget {
                   ),
                 ),
               ),
-            if (w.can('sales.return') && r.text('status') != 'Draft')
+            if (w.user.owner &&
+                w.can('sales.return') &&
+                r.text('status') != 'Draft')
               OutlinedButton.icon(
                 onPressed: () async {
                   await navigate(c, ReturnEditor(w: w, sale: r));

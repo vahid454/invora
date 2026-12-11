@@ -1,4 +1,5 @@
-export const MIRROR_SCHEMA_VERSION = "3.10";
+import {isDateField,presentationDate} from "./date-presentation.js";
+export const MIRROR_SCHEMA_VERSION = "3.20";
 import { createHash, randomUUID } from "node:crypto";
 
 export type Row = Record<string, any>;
@@ -94,6 +95,8 @@ export const PERMISSIONS = [
   "customers.credit.view",
   "payments.view",
   "payments.create",
+  "lenden.collect",
+  "lenden.create",
   "payments.reverse",
   "ledger.adjust",
   "purchase.create",
@@ -282,11 +285,26 @@ export function openOrigins(entries: Row[]): Row[] {
         Number(a.recordedOrder ?? 0) - Number(b.recordedOrder ?? 0) ||
         a.id.localeCompare(b.id),
     );
+  // Explicit receipts reserve the exact original entry, including backdated
+  // receipts. Ordinary credits still replay FIFO against the unreserved balance.
+  // If a target is later voided, its released receipt becomes ordinary credit.
+  const requested = new Map<string, number>();
+  for (const e of ordered) if (e.allocationMode === "Selected" && e.targetEntryId)
+    requested.set(e.targetEntryId, (requested.get(e.targetEntryId) ?? 0) + money(e.credit));
+  const reserved = new Map<string, number>();
+  for (const e of ordered) if (money(e.debit) > 0)
+    reserved.set(e.id, Math.min(money(e.debit), requested.get(e.id) ?? 0));
+  const unused = new Map(reserved);
   const sources: Row[] = [];
   let credit = 0;
   for (const e of ordered) {
-    const debit = money(e.debit),
-      received = money(e.originCredit ?? e.credit);
+    const debit = money(e.debit) - (reserved.get(e.id) ?? 0);
+    let received = money(e.originCredit ?? e.credit);
+    if (e.allocationMode === "Selected" && e.targetEntryId) {
+      const used = Math.min(received, unused.get(e.targetEntryId) ?? 0);
+      unused.set(e.targetEntryId, (unused.get(e.targetEntryId) ?? 0) - used);
+      received -= used;
+    }
     if (debit > 0) {
       const used = Math.min(credit, debit);
       credit -= used;
@@ -347,7 +365,7 @@ export function csv(rows: Row[], emptyColumns: string[] = []): Buffer {
         ...rows.map((r) =>
           columns
             .map((k) =>
-              cell(typeof r[k] === "object" ? JSON.stringify(r[k]) : r[k]),
+              cell(r[k] != null && typeof r[k] === "object" ? JSON.stringify(r[k]) : isDateField(k) ? presentationDate(r[k]) : r[k]),
             )
             .join(","),
         ),

@@ -1,3 +1,4 @@
+import {presentationDate} from "./date-presentation.js";
 import PDFDocument from "pdfkit";
 import { fileURLToPath } from "node:url";
 import { money, decimal, type Row } from "./core.js";
@@ -169,11 +170,11 @@ export function invoiceDocument(
       const metaEnd = text(
         [
           bill.number,
-          `Date: ${bill.businessDate}`,
+          `Date: ${presentationDate(bill.businessDate)}`,
           bill.originalInvoiceNumber
             ? `Against: ${bill.originalInvoiceNumber}`
             : "",
-          bill.validUntil ? `Valid until: ${bill.validUntil}` : "",
+          bill.validUntil ? `Valid until: ${presentationDate(bill.validUntil)}` : "",
           continued ? "Continued" : "",
         ]
           .filter(Boolean)
@@ -200,11 +201,11 @@ export function invoiceDocument(
       }
     };
     heading();
-    const p = bill.customerSnapshot ?? {},
+    const p = bill.billToSnapshot ?? bill.customerSnapshot ?? {},
       top = doc.y;
     text("CUSTOMER / BILL TO", 42, top, 300, 8, true);
     const buyerNameEnd = text(
-      p.name ?? "Customer",
+      p.businessName || p.name || "Customer",
       42,
       top + 16,
       511,
@@ -213,6 +214,7 @@ export function invoiceDocument(
     );
     const buyerEnd = text(
       [
+        p.businessName && p.name && p.name !== p.businessName ? `Recipient: ${p.name}` : "",
         p.address,
         [p.phone, p.alternatePhone].filter(Boolean).join(" / "),
         p.gstin ? `GSTIN: ${p.gstin}` : "",

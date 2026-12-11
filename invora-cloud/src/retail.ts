@@ -1,3 +1,9 @@
+import {canCreateLenDen,canFollowUpLenDen,requireLenDenOwner} from "./lenden-access.js";
+import {activityGet} from './activity.js';
+import {updateLenDenNote} from "./lenden-notes.js";
+import {getDueCorrection, correctDue} from "./ledger-correction.js";
+import {paymentAllocations} from "./payment-allocation.js";
+import { billingIdentity, contactImport } from "./customer-tools.js";
 import { businessGet, businessPost } from "./business-workspace.js";
 import {
   check,
@@ -26,6 +32,8 @@ import { UnitOfWork } from "./store.js";
 import { matchesInvoice, invoiceFiltered } from "./reporting.js";
 import { ledgerAccounts, ledgerTimeline } from "./ledger-query.js";
 import { validateImport } from "./imports.js";
+import {customerDealingsAllowed, customerStatusChange} from './customer-status.js';
+import {createCollectionReview, requireCollectionAccess} from './collection-review.js';
 
 import { STATES } from "./gst.js";
 import { operationsGet, operationsPost } from "./operations.js";
@@ -229,18 +237,32 @@ async function receipt(
   b: Row,
   sourceId?: string,
   origin: Row = {},
+  scope: "Ledger" | "Checkout" = "Ledger",
+  entryKind?: string,
 ): Promise<Row> {
   u.allow("payments.create");
   const branch = u.branch(b.branchId),
     p = await requireRecord(u, "parties", text(b.partyId));
+  // Only the posted draft's trusted completion path may receive checkout money.
+  // A sourceId/allocations field supplied to /payments cannot grant that scope.
   const amount = money(b.amount);
   check(amount > 0, "Payment must be greater than zero.");
   check([1, 2, 3, 4, 5, 6].includes(b.method), "Choose a payment method.");
   date(b.businessDate);
-  const refund = b.refund === true,
-    payment = u.create("payments", {
+  if (p.type === "Customer" && b.refund !== true && scope !== "Checkout")
+    requireCollectionAccess(u, p, {branchId: branch, amount: decimal(amount), businessDate: b.businessDate, operation: 'Receipt'});
+  const refund = b.refund === true;
+  if (p.type === 'Customer' && refund && !sourceId) requireLenDenOwner(u.actor,'pay out against an existing customer account');
+  const eligible = p.type === "Customer" && !refund && scope === "Ledger";
+  check(b.allocations == null || Array.isArray(b.allocations), "Choose valid payment allocations.");
+  check(eligible || !b.allocations?.length, "Selected dues are only supported for customer collections.");
+  const allocations = eligible ? paymentAllocations(
+    b.allocations?.length ? await u.list("ledger", "partyId", p.id) : [], b, p.id, branch,
+  ) : [];
+  const payment = u.create("payments", {
       partyId: p.id,
       partyName: p.name,
+      partyType: p.type,
       branchId: branch,
       amount: decimal(amount),
       method: b.method,
@@ -252,7 +274,19 @@ async function receipt(
       isReversed: false,
       canReverse: !(refund && sourceId),
       sourceId: sourceId ?? null,
+      allocationMode: allocations.length ? "Selected" : "Automatic",
+      allocations,
+      ...(entryKind ? {sourceKind: "LenDen"} : {}),
     });
+  if (allocations.length) {
+    for (const a of allocations) {
+      const entry = await ledger(u, p.id, branch, 0, money(a.amount), b.businessDate,
+        entryKind ?? "PaymentReceived", b.note ?? "", payment.id);
+      u.put(`ledger/${entry.id}`, {...entry, allocationMode: "Selected", targetEntryId: a.entryId,
+        targetSourceId: a.sourceId, allocationOriginalDate: a.originalDate, allocationLabel: a.label});
+    }
+    return payment;
+  }
   const supplier = p.type === "Supplier";
   const entry = await ledger(
     u,
@@ -261,7 +295,7 @@ async function receipt(
     supplier ? (!refund ? 0 : amount) : refund ? amount : 0,
     supplier ? (!refund ? amount : 0) : refund ? 0 : amount,
     b.businessDate,
-    refund ? "PaymentRefund" : "PaymentReceived",
+    entryKind ?? (refund ? "PaymentRefund" : "PaymentReceived"),
     b.note ?? "",
     payment.id,
   );
@@ -430,7 +464,7 @@ export async function saleQuote(
   if (!purchase && b.customerId) {
     const customer = await requireRecord(u, "parties", b.customerId);
     check(
-      !customer.safetyStatus || customer.safetyStatus === "Clear",
+      customerDealingsAllowed(customer),
       "New sales are blocked for this internally flagged customer.",
       403,
     );
@@ -538,9 +572,26 @@ export async function saleQuote(
         );
       }
     }
+  const accountCustomer =
+    !purchase && b.customerId
+      ? await requireRecord(u, "parties", b.customerId)
+      : null;
+  const billToSnapshot = purchase
+    ? null
+    : b.billingDetails
+      ? billingIdentity(b.billingDetails)
+      : accountCustomer;
   const { quoteToken: ignored, approvalId: ignoredApproval, ...request } = b;
   const quoteToken = hash({
     request,
+    billToSnapshot,
+    accountContact: accountCustomer
+      ? {
+          id: accountCustomer.id,
+          name: accountCustomer.name,
+          phone: accountCustomer.phone,
+        }
+      : null,
     settings: {
       stateCode: settings.stateCode,
       gstRegistered: settings.gstRegistered,
@@ -580,6 +631,14 @@ export async function saleQuote(
   }
   return {
     ...q,
+    billToSnapshot,
+    accountCustomer: accountCustomer
+      ? {
+          id: accountCustomer.id,
+          name: accountCustomer.name,
+          phone: accountCustomer.phone,
+        }
+      : null,
     gstMode: settings.compositionDealer
       ? "Composition"
       : settings.gstRegistered
@@ -622,6 +681,7 @@ export async function getRoute(
   const parts = path.split("/").filter(Boolean),
     base = parts[0],
     recordId = parts[1];
+  if(base==='staff-activity'||base==='audit-logs')return activityGet(u,path,q);
   if (
     ["daily-closing", "finance", "workspace-health", "owner-alerts"].includes(
       base,
@@ -646,7 +706,9 @@ export async function getRoute(
       getRoute(u, "/branches", {}),
       getRoute(u, "/billing-context", {}),
       getRoute(u, "/gst-states", {}),
-      import("./licensing.js").then(m=>m.getLicense({...u.actor,shopId:u.shopId},false)),
+      import("./licensing.js").then((m) =>
+        m.getLicense({ ...u.actor, shopId: u.shopId }, false),
+      ),
     ]);
     return { business, branches, billing, states, license };
   }
@@ -680,8 +742,10 @@ export async function getRoute(
     const value = (await u.get("publicStatus/sync", false)) ?? {};
     const shop = await u.tx.get(u.ref("config/business").parent.parent!);
     const currentRevision = Number(shop.get("revision") ?? 0);
+    const workbook = await u.get("integrations/sheets", false);
     return {
       ...value,
+      ...(workbook?.spreadsheetId && /^[\w-]{20,100}$/.test(workbook.spreadsheetId) ? {workbookUrl:`https://docs.google.com/spreadsheets/d/${workbook.spreadsheetId}/edit`,workbookOwnerEmail:workbook.linkedOwnerEmail,workbookName:workbook.workbookName} : {}),
       backup:
         value.backup === "not_configured" && process.env.INVORA_BACKUP_BUCKET
           ? "scheduled"
@@ -729,6 +793,17 @@ export async function getRoute(
       return page(filtered(await u.list("parties", "type", type), q), q);
     const p = await requireRecord(u, "parties", recordId);
     check(p.type === type, "Party type does not match.", 404);
+    if (parts[2] === "open-dues") {
+      check(type === "Customer", "Choose a customer.");
+      u.allow("customers.credit.view");
+      const branch = u.branch(q.branchId);
+      const entries = await u.list("ledger", "partyId", recordId);
+      return {items: openOrigins(entries.filter(e => e.branchId === branch)).map(e => ({
+        id: e.id, sourceId: e.sourceId ?? null, businessDate: e.businessDate,
+        label: e.sourceReference || e.note || e.kind, note: e.note ?? "",
+        originalAmount: e.sourceOriginalAmount ?? e.debit, remaining: decimal(e.remaining),
+      }))};
+    }
     if (parts[2] === "ledger") {
       u.allow("customers.credit.view");
       return page(
@@ -750,11 +825,10 @@ export async function getRoute(
     }
     const canCredit =
       u.actor.isOwner || u.actor.permissions?.includes("customers.credit.view");
-    const rows = canCredit
-      ? branchRows(u, await u.list("accounts", "partyId", recordId), q)
-      : [];
+    const allAccounts = await u.list("accounts", "partyId", recordId);
+    const rows = canCredit ? branchRows(u, allAccounts, q) : [];
     return {
-      party: p,
+      party: {...p,hasLedgerHistory:allAccounts.length>0},
       ...(canCredit
         ? {
             balance: decimal(
@@ -772,6 +846,9 @@ export async function getRoute(
     };
   }
   if (base === "lenden") {
+    if (recordId === "entries" && parts[2] && parts[3] === "corrections")
+      return getDueCorrection(u, parts[2]);
+
     u.allow("customers.credit.view");
     if (parts[1] === "accounts" && recordId && parts[3] === "reminder") {
       const p = await requireRecord(u, "parties", parts[2]);
@@ -1128,6 +1205,10 @@ export async function getRoute(
             )),
       );
     }
+    if (base === 'payments') {
+      const parties = new Map((await u.list('parties')).map(p=>[p.id,p.type]));
+      rows=rows.map(p=>({...p,partyType:parties.get(p.partyId)??p.partyType}));
+    }
     if (base === "payments" && q.method)
       rows = rows.filter((p) => p.method === Number(q.method));
     if (base === "used-devices")
@@ -1221,26 +1302,40 @@ export async function postRoute(
     u.put(`config/${base === "business" ? "business" : "settings"}`, value);
     return value;
   }
+  if (base === "customers" && recordId === "import") {
+    check(
+      parts.length === 2 || parts[2] === "quote",
+      "Unknown contact import action.",
+    );
+    return contactImport(u, b, parts[2] === "quote");
+  }
+  if (base === "customers" && parts[2] === "billing-profiles") {
+    u.allow("customers.manage");
+    const party = await requireRecord(u, "parties", recordId);
+    check(party.type === "Customer", "Choose a customer account.");
+    const profile = billingIdentity(b.billingDetails),
+      profileId = hash(profile),
+      profiles = party.billingProfiles ?? [];
+    check(
+      profiles.length < 10 || profiles.some((r: Row) => r.id === profileId),
+      "This customer already has 10 billing recipients.",
+    );
+    const updated = [
+      ...profiles.filter((r: Row) => r.id !== profileId),
+      { ...profile, id: profileId },
+    ];
+    u.put(`parties/${party.id}`, { ...party, billingProfiles: updated });
+    return { profiles: updated };
+  }
   if (base === "customers" || base === "suppliers") {
     u.allow(base === "customers" ? "customers.manage" : "suppliers.manage");
     const type = base === "customers" ? "Customer" : "Supplier";
     if (parts[2] === "safety") {
+      requireLenDenOwner(u.actor,'change customer contact status');
       u.allow("customers.manage");
       const old = await requireRecord(u, "parties", recordId);
-      check(
-        ["Clear", "Blocked", "Blacklist", "Fraud"].includes(
-          b.status ?? b.safetyStatus,
-        ),
-        "Choose a valid internal safety flag.",
-      );
-      const row = {
-        ...old,
-        safetyStatus:
-          (b.status ?? b.safetyStatus) === "Blacklist"
-            ? "Blocked"
-            : (b.status ?? b.safetyStatus),
-        safetyNote: String(b.reason ?? b.note ?? ""),
-      };
+      check(base === 'customers' && old.type === 'Customer', 'Choose a customer account.');
+      const row = customerStatusChange(old,b,u.actor.id,now());
       u.put(`parties/${recordId}`, row);
       return row;
     }
@@ -1256,6 +1351,8 @@ export async function postRoute(
     );
     const old = recordId ? await requireRecord(u, "parties", recordId) : null;
     check(!old || old.type === type, "Wrong party type.");
+    if(old && type==='Customer' && !u.actor.isOwner)
+      check(!(await u.list('accounts','partyId',old.id)).length,'Only the owner may update a customer with LenDen history.',403);
     if (old && old.phone !== p.phone && old.phone) {
       const oldIndex = await u.get(`phones/${hash([type, old.phone])}`, false);
       const retained = (oldIndex?.partyIds ?? [oldIndex?.partyId]).filter(
@@ -1607,6 +1704,7 @@ export async function postRoute(
       customerName: party.name,
       phone: party.phone,
       customerSnapshot: party,
+      billToSnapshot: q.billToSnapshot,
       sellerSnapshot: {
         ...(await u.get("config/settings")),
         ...(await u.get("config/business")),
@@ -1636,6 +1734,7 @@ export async function postRoute(
   if (base === "sales" || base === "purchases") {
     const purchase = base === "purchases";
     if (!purchase && parts[2] === "notes") {
+      requireLenDenOwner(u.actor,'add notes after an invoice is posted');
       u.allow("sales.view");
       u.allow("customers.manage");
       const sale = await requireRecord(u, "sales", recordId);
@@ -1838,6 +1937,7 @@ export async function postRoute(
       status: "Completed",
       sellerSnapshot: { ...settings, ...business },
       customerSnapshot: party,
+      billToSnapshot: q.billToSnapshot,
       note: String(body.note ?? "")
         .trim()
         .slice(0, 1000),
@@ -1914,6 +2014,7 @@ export async function postRoute(
           },
           recordId,
           { targetSourceId: recordId },
+          "Checkout",
         );
       if (body.exchange)
         await acquire(
@@ -1934,6 +2035,10 @@ export async function postRoute(
       u.allow("payments.reverse");
       const p = await requireRecord(u, "payments", recordId);
       u.branch(p.branchId);
+      const party = await requireRecord(u, "parties", p.partyId);
+      if (party.type === 'Customer' && p.direction !== 'Out') requireLenDenOwner(u.actor,'reverse customer payments');
+      if (party.type === "Customer" && p.direction === "Out")
+        requireCollectionAccess(u, party, {branchId: p.branchId, amount: p.amount, businessDate: today(), operation: 'PayoutReversal'});
       check(!p.isReversed, "This receipt is already reversed.", 409);
       check(
         p.canReverse !== false,
@@ -1962,6 +2067,14 @@ export async function postRoute(
     return receipt(u, b);
   }
   if (base === "lenden") {
+    if(recordId==='entries' && parts[2] && parts[3]==='note') return updateLenDenNote(u,'ledger',parts[2],b);
+    if(recordId==='followups' && parts[2]) return updateLenDenNote(u,'followups',parts[2],b);
+
+    if (recordId === "entries" && parts[2] && parts[3] === "corrections")
+      return correctDue(u, parts[2], b);
+
+    if (recordId === 'collection-requests')
+      return createCollectionReview(u, b, 'Staff request');
     if (recordId === "entries" || recordId === "existing-dues") {
       u.allow("payments.create");
       const branch = u.branch(b.branchId),
@@ -1972,13 +2085,19 @@ export async function postRoute(
       const original = date(b.businessDate ?? b.originalDate);
       const given = recordId === "existing-dues" || b.direction === "Out",
         source = id();
+      if (given) {
+        if(recordId==='existing-dues') {requireLenDenOwner(u.actor,'import or enter old register dues');u.allow('ledger.adjust');}
+        else check(canCreateLenDen(u.actor),'Your role cannot create new LenDen entries.',403);
+      }
+      else requireCollectionAccess(u, p, {branchId: branch, amount: decimal(amount), businessDate: original, operation: 'Receipt'});
       if (given && recordId === "entries")
         check(
-          !p.safetyStatus || p.safetyStatus === "Clear",
+          customerDealingsAllowed(p),
           "Giving new money is blocked for this internally flagged customer.",
           403,
         );
       if (b.companionName || b.companionPhone) {
+        requireLenDenOwner(u.actor,'change an existing customer reference');
         const phone = String(b.companionPhone ?? "").replace(/\D/g, "");
         check(
           !phone || /^\d{10,15}$/.test(phone),
@@ -1990,6 +2109,7 @@ export async function postRoute(
           companionPhone: phone,
         });
       }
+      if (b.dueDate) requireLenDenOwner(u.actor,'change an existing payment promise');
       if (b.dueDate)
         u.create("followups", {
           customerId: p.id,
@@ -2001,6 +2121,13 @@ export async function postRoute(
             b.description ?? b.note ?? "Agreed date for this old due",
           ),
         });
+      if (!given) {
+        const payment = await receipt(u, {...b, partyId: p.id, businessDate: original,
+          method: b.method ?? 1, note: [b.reference, b.note ?? b.description].filter(Boolean).join(" · ")},
+          undefined, {}, "Ledger", "LenDenReceived");
+        return {id: payment.id};
+      }
+      check(!b.allocations?.length, "Select dues only when receiving money.");
       if (recordId === "entries") {
         check(
           [1, 2, 3, 4, 5, 6].includes(b.method ?? 1),
@@ -2041,6 +2168,7 @@ export async function postRoute(
       );
     }
     if (recordId === "followups") {
+      check(canFollowUpLenDen(u.actor),'Your role cannot add notes or promises.',403);
       u.allow("customers.manage");
       u.allow("customers.credit.view");
       const p = await requireRecord(u, "parties", text(b.customerId)),
@@ -2059,12 +2187,16 @@ export async function postRoute(
         ].includes(b.kind),
         "Choose a follow-up kind.",
       );
-      if (b.kind === "Promise") date(b.promiseDate);
+      if (b.kind === "Promise") {
+        check(typeof b.promiseDate === 'string' && b.promiseDate.trim(), 'Choose a promised payment date.');
+        date(b.promiseDate);
+      }
+      const followupNote = b.kind === 'Promise' && (b.note == null || (typeof b.note === 'string' && !b.note.trim())) ? '' : text(b.note,2000);
       return u.create("followups", {
         customerId: p.id,
         branchId: branch,
         kind: b.kind,
-        note: text(b.note, 2000),
+        note: followupNote,
         promiseDate: b.kind === "Promise" ? b.promiseDate : null,
         nextContactDate:
           b.kind === "ClearContact"
@@ -2152,6 +2284,7 @@ function ratioCost(balance: Row, qty: number): number {
   );
 }
 async function returnSale(u: UnitOfWork, saleId: string, b: Row): Promise<Row> {
+  requireLenDenOwner(u.actor,'return a posted customer invoice');
   u.allow("sales.return");
   const sale = await requireRecord(u, "sales", saleId);
   u.branch(sale.branchId);
@@ -2254,6 +2387,7 @@ async function returnSale(u: UnitOfWork, saleId: string, b: Row): Promise<Row> {
     branchId: sale.branchId,
     businessDate: b.businessDate,
     customerSnapshot: sale.customerSnapshot,
+    billToSnapshot: sale.billToSnapshot ?? sale.customerSnapshot,
     sellerSnapshot: sale.sellerSnapshot,
     items,
     total: decimal(credit),
@@ -2310,7 +2444,7 @@ async function acquire(u: UnitOfWork, b: Row, exchange: boolean): Promise<Row> {
   check(amount > 0, "Enter the exchange or acquisition value.");
   const person = await requireRecord(u, "parties", text(b.customerId));
   check(
-    !person.safetyStatus || person.safetyStatus === "Clear",
+    customerDealingsAllowed(person),
     "New acquisitions are blocked for this internally flagged customer.",
     403,
   );
@@ -2456,6 +2590,7 @@ async function importRegister(
   parts: string[],
   b: Row,
 ): Promise<any> {
+  requireLenDenOwner(u.actor,'import old register dues');
   u.allow("ledger.adjust");
   if (parts[2] === "validate") {
     const branch = u.branch(b.branchId),

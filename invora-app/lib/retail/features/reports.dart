@@ -111,7 +111,8 @@ class _OverviewPageState extends State<OverviewPage> {
   String get periodTo => period == 'Yesterday' ? periodFrom : today();
   @override
   Widget build(BuildContext context) => ResourceView(
-    key: ValueKey('${w.branchId}-${w.revision}-${w.refreshRevision}-$period'),
+    key: ValueKey(w.branchId),
+    refreshToken: '${w.revision}-${w.refreshRevision}-$period',
     load: () => w.api.get(
       '/dashboard/summary',
       query: w.query({'from': periodFrom, 'to': periodTo}),
@@ -614,9 +615,9 @@ class _ReportsPageState extends State<ReportsPage> {
   Widget build(BuildContext context) => Screen(
     title: 'Business pulse',
     body: ResourceView(
-      key: ValueKey(
-        '$from-$to-$view-$category-$brand-$finance-$staff-${widget.w.branchId}-${widget.w.revision}',
-      ),
+      key: ValueKey(widget.w.branchId),
+      refreshToken:
+          '$from-$to-$view-$category-$brand-$finance-$staff-${widget.w.revision}',
       load: () => widget.w.api.get(
         view == 'GST'
             ? '/reports/gst'
@@ -1108,6 +1109,22 @@ class PaymentsPage extends StatelessWidget {
                 '${displayDate(r.text('businessDate'))} · ${r.text('reference')}',
               ),
               if (r.text('note').isNotEmpty) Text(r.text('note')),
+              if (r.records('allocations').isNotEmpty) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Applied to original dues',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                for (final a in r.records('allocations'))
+                  KeyValue(
+                    '${displayDate(a.text('originalDate'))} · ${a.text('label')}',
+                    '${inr(a.money('amount'))} · left ${inr(a.money('remainingAfter'))}',
+                  ),
+                const Text(
+                  'Balances shown are immediately after this receipt.',
+                  style: TextStyle(fontSize: 11),
+                ),
+              ],
               Wrap(
                 spacing: 8,
                 children: [
@@ -1121,7 +1138,8 @@ class PaymentsPage extends StatelessWidget {
                     icon: const Icon(Icons.receipt_outlined, size: 18),
                     label: const Text('Receipt'),
                   ),
-                  if (w.can('payments.reverse') &&
+                  if ((w.user.owner || r.text('partyType') == 'Supplier') &&
+                      w.can('payments.reverse') &&
                       r.json['canReverse'] != false &&
                       !r.flag('isReversed') &&
                       !r.flag('reversed') &&

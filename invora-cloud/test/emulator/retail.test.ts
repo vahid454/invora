@@ -1,3 +1,4 @@
+import {FieldValue} from 'firebase-admin/firestore';
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { initializeApp, deleteApp } from "firebase-admin/app";
@@ -516,6 +517,43 @@ test("internally flagged customer cannot be queued for reminder", async () => {
     /disabled/,
   );
 });
+test('LenDen contact statuses exclude reminders and collection PDFs, preserve debt and permit repayments',async()=>{
+ for(const status of ['DoNotContact','Blocked','Defaulter']){
+  const f=await fixture(),pid=await customer(f),added=await quick(f);
+  await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'500',businessDate:'2026-12-01'});
+  const before=(await snapshot(f.actor.shopId)).collections.ledger;
+  await f.post(`/customers/${pid}/safety`,{status,reason:'Owner reviewed',expectedStatus:'Clear'});
+  const after=await snapshot(f.actor.shopId);
+  assert.deepEqual(after.collections.ledger,before);
+  const p=after.collections.parties.find((p:Row)=>p.id===pid);
+  assert.equal(p.safetyUpdatedById,f.actor.id);assert.equal(p.safetyNote,'Owner reviewed');
+  assert.equal((await f.get('/lenden/accounts')).items[0].netBalance,'500.00');
+  await assert.rejects(()=>f.get(`/lenden/accounts/${pid}/reminder`),/disabled/);
+  const callSheet=await read(f.actor,u=>exportRows(u,'/lenden/accounts/call-sheet/pdf',{}));assert.equal(callSheet.length,0);
+  const sale={branchId:'main',customerId:pid,businessDate:'2026-12-01',supplyStateCode:'23',items:[{productVariantId:added.product.id,quantity:1,unitPrice:'118',taxInclusive:true}]};
+  if(status==='DoNotContact')await read(f.actor,u=>postRoute(u,'/sales/quote',sale));
+  else{
+   await assert.rejects(()=>read(f.actor,u=>postRoute(u,'/sales/quote',sale)),/blocked/);
+   await assert.rejects(()=>f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'10',businessDate:'2026-12-01'}),/blocked/);
+  }
+  await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'In',amount:'100',businessDate:'2026-12-02',method:1});
+  assert.equal((await f.get('/lenden/accounts')).items[0].netBalance,'400.00');
+  await f.post(`/customers/${pid}/safety`,{status:'Clear',reason:'Owner reviewed again',expectedStatus:status});
+  assert((await f.get(`/lenden/accounts/${pid}/reminder`)).message);
+ }
+});
+test('contact-status edits enforce permissions, tenant ownership, reasons and stale-state checks',async()=>{
+ const f=await fixture(),g=await fixture(),pid=await customer(f);
+ await assert.rejects(()=>g.post(`/customers/${pid}/safety`,{status:'Blocked',reason:'Other shop'}),/not found/);
+ await read(f.actor,async u=>{
+  u.actor.isOwner=false;u.actor.permissions=['customers.view','customers.credit.view'];
+  await assert.rejects(()=>postRoute(u,`/customers/${pid}/safety`,{status:'Blocked',reason:'Staff'}),/owner|role/);
+ });
+ await assert.rejects(()=>f.post(`/customers/${pid}/safety`,{status:'Defaulter',reason:''}));
+ await f.post(`/customers/${pid}/safety`,{status:'Blocked',reason:'Owner reviewed',expectedStatus:'Clear'});
+ await assert.rejects(()=>f.post(`/customers/${pid}/safety`,{status:'Clear',reason:'Stale browser',expectedStatus:'Clear'}),/changed/);
+ assert.equal((await f.get(`/customers/${pid}`)).party.safetyStatus,'Blocked');
+});
 test("return uses discounted original amount and refund is atomic", async () => {
   const f = await fixture(),
     pid = await customer(f),
@@ -837,6 +875,7 @@ test("staff provisioning creates a real Firebase password account with tenant-sc
         login: `staff-${randomUUID()}@example.test`,
         password: "A-temporary-password-123",
         displayName: "Cashier",
+        phone: "+919000000001",
         permissions: ["sales.view"],
         branchIds: ["main"],
       };
@@ -2437,289 +2476,1549 @@ test("staff cannot lower a device or model selling price to bypass owner discoun
   assert.equal((await f.get(`/products/${model.id}`)).sellingPrice, "60.00");
 });
 
-test('maintenance blocks reads, queued commands and cross-shop interference during replacement', async () => {
- const f=await fixture(), other=await fixture();
- const root=db().doc(`shops/${f.actor.shopId}`);
- await root.set({maintenance:{operation:'test'}},{merge:true});
- await assert.rejects(()=>f.get('/lenden/accounts'),/updated safely/);
- await assert.rejects(()=>customer(f),/updated safely/);
- assert.equal((await other.get('/customers')).totalItems,0);
- await root.set({maintenance:null},{merge:true});
- assert(await customer(f));
+test("maintenance blocks reads, queued commands and cross-shop interference during replacement", async () => {
+  const f = await fixture(),
+    other = await fixture();
+  const root = db().doc(`shops/${f.actor.shopId}`);
+  await root.set({ maintenance: { operation: "test" } }, { merge: true });
+  await assert.rejects(() => f.get("/lenden/accounts"), /updated safely/);
+  await assert.rejects(() => customer(f), /updated safely/);
+  assert.equal((await other.get("/customers")).totalItems, 0);
+  await root.set({ maintenance: null }, { merge: true });
+  assert(await customer(f));
 });
-test('dynamic finance reports and exports select identical invoices and linked receipts', async () => {
- const f=await fixture(), pid=await customer(f), p=await quick(f);
- const financed=await sell(f,pid,p.product.id,{finance:{provider:'BAJAJ',customerDownPayment:'18'},payments:[{method:1,amount:'18'}]});
- await sell(f,pid,p.product.id,{payments:[{method:2,amount:'118'}]});
- const r=await f.get('/reports/business',{branchId:'main',from:'2026-11-01',to:'2026-11-30',finance:'BAJAJ'});
- assert.equal(r.invoices,1);assert.equal(r.paymentsReceived,'18.00');assert.equal(r.financeAssigned,'100.00');
- assert.equal(r.customerOutstanding,'0.00');assert(r.filterOptions.staff.length);
- const rows=await read(f.actor,u=>exportRows(u,'/exports/sales',{branchId:'main',finance:'BAJAJ'}));
- assert.equal(rows.length,1);assert.equal(rows[0].id,financed.id);
- await assert.rejects(()=>f.get('/reports/business',{from:'2026-12-01',to:'2026-01-01'}),/start date/);
-});
-test('GST review explicitly distinguishes unregistered shops from configured local and interstate billing', async () => {
- const f=await fixture(),pid=await customer(f),p=await quick(f);
- const request={branchId:'main',customerId:pid,businessDate:'2026-11-29',supplyStateCode:'23',items:[{productVariantId:p.product.id,quantity:1,unitPrice:'118',taxInclusive:true}]};
- let q=await read(f.actor,u=>postRoute(u,'/sales/quote',request));
- assert.equal(q.tax,'0.00');assert.equal(q.gstMode,'Unregistered');
- await db().doc(`shops/${f.actor.shopId}/config/settings`).set({gstRegistered:true,gstin:'23ABCDE1234F1Z5',stateCode:'23'},{merge:true});
- q=await read(f.actor,u=>postRoute(u,'/sales/quote',request));
- assert.equal(q.tax,'18.00');assert.equal(q.cgst,'9.00');assert.equal(q.sgst,'9.00');
- q=await read(f.actor,u=>postRoute(u,'/sales/quote',{...request,supplyStateCode:'27'}));
- assert.equal(q.igst,'18.00');assert.equal(q.cgst,'0.00');
-});
-
-test('live ledger search, summary and exports share note/date filters across all result pages', async()=>{
- const f=await fixture(),p=await customer(f,{name:'Search Test Customer',phone:'9876500001'});
- await f.post('/lenden/entries',{branchId:'main',customerId:p,direction:'Out',amount:'2000',businessDate:'2024-01-01',note:'Phone original source'});
- await f.post('/payments',{branchId:'main',partyId:p,method:1,amount:'1000',businessDate:'2024-02-01'});
- await f.post('/lenden/entries',{branchId:'main',customerId:p,direction:'Out',amount:'3000',businessDate:'2025-06-06',note:'Cooler unique village'});
- const q={branchId:'main',search:'unique village',originalFrom:'2025-01-01',originalTo:'2025-12-31'};
- const list=await f.get('/lenden/accounts',q),summary=await f.get('/lenden/summary',q), exported=await read(f.actor,u=>exportRows(u,'/lenden/accounts/export',{...q,page:2,pageSize:20}));
- assert.equal(list.totalItems,1);assert.equal(list.items[0].lenaHai,'3000.00');assert.equal(summary.lenaHai,'3000.00');assert.equal(exported[0].origins.length,1);
- assert.equal(list.items[0].accountNetBalance,'4000.00');
- assert.equal((await f.get('/lenden/accounts',{branchId:'main',search:'+91 98765 00001'})).totalItems,1);
- assert.equal((await f.get('/lenden/accounts',{branchId:'main',search:'original source'})).items[0].lenaHai,'1000.00');
- assert.equal((await f.get('/customers/'+p)).balance,'4000.00');
-});
-
-test('A4 call sheets exclude shop-held credit even when credit accounts are selected',async()=>{
- const f=await fixture(),p=await customer(f);
- await f.post('/payments',{branchId:'main',partyId:p,method:1,amount:'500',businessDate:'2026-11-29'});
- assert.equal((await f.get('/lenden/accounts',{filter:'credit'})).totalItems,1);
- const rows=await read(f.actor,u=>exportRows(u,'/lenden/accounts/call-sheet/pdf',{filter:'credit'}));
- assert.equal(rows.length,0);
-});
-
-test('dashboard purchase statistics count completed branch purchases in period and respect permission', async () => {
-  const f = await fixture(), added = await quick(f);
-  const supplier = await f.post('/suppliers', {name: 'Statistics Supplier', phone: '9876500022', stateCode: '23'});
-  const body = {branchId: 'main', supplierId: supplier, supplierInvoice: 'STAT-1', businessDate: '2026-11-28',
-    items: [{productVariantId: added.product.id, quantity: 2, unitCost: '100', taxInclusive: true}]};
-  const purchase = await f.post('/purchases', body);
-  await f.post(`/purchases/${purchase.id}/complete`, {});
-  await f.post('/purchases', {...body, supplierInvoice: 'STAT-DRAFT'});
-  const query = {branchId: 'main', from: '2026-11-28', to: '2026-11-28'};
-  const result = await f.get('/dashboard/summary', query);
-  assert.equal(result.purchaseValue, '200.00');
-  assert.equal(result.purchaseInvoices, 1);
-  assert.equal((await f.get('/dashboard/summary', {...query, from: '2026-11-29', to: '2026-11-29'})).purchaseValue, '0.00');
-  assert.equal((await f.get('/dashboard/summary', {...query, branchId: 'other'})).purchaseValue, '0.00');
-  const staffId = randomUUID();
-  await db().doc(`profiles/${staffId}`).set({shopId: f.actor.shopId});
-  await db().doc(`shops/${f.actor.shopId}/members/${staffId}`).set({
-    isOwner: false, isActive: true, permissions: ['reports.view'], branchIds: ['main']
+test("dynamic finance reports and exports select identical invoices and linked receipts", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    p = await quick(f);
+  const financed = await sell(f, pid, p.product.id, {
+    finance: { provider: "BAJAJ", customerDownPayment: "18" },
+    payments: [{ method: 1, amount: "18" }],
   });
+  await sell(f, pid, p.product.id, {
+    payments: [{ method: 2, amount: "118" }],
+  });
+  const r = await f.get("/reports/business", {
+    branchId: "main",
+    from: "2026-11-01",
+    to: "2026-11-30",
+    finance: "BAJAJ",
+  });
+  assert.equal(r.invoices, 1);
+  assert.equal(r.paymentsReceived, "18.00");
+  assert.equal(r.financeAssigned, "100.00");
+  assert.equal(r.customerOutstanding, "0.00");
+  assert(r.filterOptions.staff.length);
+  const rows = await read(f.actor, (u) =>
+    exportRows(u, "/exports/sales", { branchId: "main", finance: "BAJAJ" }),
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, financed.id);
+  await assert.rejects(
+    () => f.get("/reports/business", { from: "2026-12-01", to: "2026-01-01" }),
+    /start date/,
+  );
+});
+test("GST review explicitly distinguishes unregistered shops from configured local and interstate billing", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    p = await quick(f);
+  const request = {
+    branchId: "main",
+    customerId: pid,
+    businessDate: "2026-11-29",
+    supplyStateCode: "23",
+    items: [
+      {
+        productVariantId: p.product.id,
+        quantity: 1,
+        unitPrice: "118",
+        taxInclusive: true,
+      },
+    ],
+  };
+  let q = await read(f.actor, (u) => postRoute(u, "/sales/quote", request));
+  assert.equal(q.tax, "0.00");
+  assert.equal(q.gstMode, "Unregistered");
+  await db()
+    .doc(`shops/${f.actor.shopId}/config/settings`)
+    .set(
+      { gstRegistered: true, gstin: "23ABCDE1234F1Z5", stateCode: "23" },
+      { merge: true },
+    );
+  q = await read(f.actor, (u) => postRoute(u, "/sales/quote", request));
+  assert.equal(q.tax, "18.00");
+  assert.equal(q.cgst, "9.00");
+  assert.equal(q.sgst, "9.00");
+  q = await read(f.actor, (u) =>
+    postRoute(u, "/sales/quote", { ...request, supplyStateCode: "27" }),
+  );
+  assert.equal(q.igst, "18.00");
+  assert.equal(q.cgst, "0.00");
+});
+
+test("live ledger search, summary and exports share note/date filters across all result pages", async () => {
+  const f = await fixture(),
+    p = await customer(f, {
+      name: "Search Test Customer",
+      phone: "9876500001",
+    });
+  await f.post("/lenden/entries", {
+    branchId: "main",
+    customerId: p,
+    direction: "Out",
+    amount: "2000",
+    businessDate: "2024-01-01",
+    note: "Phone original source",
+  });
+  await f.post("/payments", {
+    branchId: "main",
+    partyId: p,
+    method: 1,
+    amount: "1000",
+    businessDate: "2024-02-01",
+  });
+  await f.post("/lenden/entries", {
+    branchId: "main",
+    customerId: p,
+    direction: "Out",
+    amount: "3000",
+    businessDate: "2025-06-06",
+    note: "Cooler unique village",
+  });
+  const q = {
+    branchId: "main",
+    search: "unique village",
+    originalFrom: "2025-01-01",
+    originalTo: "2025-12-31",
+  };
+  const list = await f.get("/lenden/accounts", q),
+    summary = await f.get("/lenden/summary", q),
+    exported = await read(f.actor, (u) =>
+      exportRows(u, "/lenden/accounts/export", { ...q, page: 2, pageSize: 20 }),
+    );
+  assert.equal(list.totalItems, 1);
+  assert.equal(list.items[0].lenaHai, "3000.00");
+  assert.equal(summary.lenaHai, "3000.00");
+  assert.equal(exported[0].origins.length, 1);
+  assert.equal(list.items[0].accountNetBalance, "4000.00");
+  assert.equal(
+    (
+      await f.get("/lenden/accounts", {
+        branchId: "main",
+        search: "+91 98765 00001",
+      })
+    ).totalItems,
+    1,
+  );
+  assert.equal(
+    (
+      await f.get("/lenden/accounts", {
+        branchId: "main",
+        search: "original source",
+      })
+    ).items[0].lenaHai,
+    "1000.00",
+  );
+  assert.equal((await f.get("/customers/" + p)).balance, "4000.00");
+});
+
+test("A4 call sheets exclude shop-held credit even when credit accounts are selected", async () => {
+  const f = await fixture(),
+    p = await customer(f);
+  await f.post("/payments", {
+    branchId: "main",
+    partyId: p,
+    method: 1,
+    amount: "500",
+    businessDate: "2026-11-29",
+  });
+  assert.equal(
+    (await f.get("/lenden/accounts", { filter: "credit" })).totalItems,
+    1,
+  );
+  const rows = await read(f.actor, (u) =>
+    exportRows(u, "/lenden/accounts/call-sheet/pdf", { filter: "credit" }),
+  );
+  assert.equal(rows.length, 0);
+});
+
+test("dashboard purchase statistics count completed branch purchases in period and respect permission", async () => {
+  const f = await fixture(),
+    added = await quick(f);
+  const supplier = await f.post("/suppliers", {
+    name: "Statistics Supplier",
+    phone: "9876500022",
+    stateCode: "23",
+  });
+  const body = {
+    branchId: "main",
+    supplierId: supplier,
+    supplierInvoice: "STAT-1",
+    businessDate: "2026-11-28",
+    items: [
+      {
+        productVariantId: added.product.id,
+        quantity: 2,
+        unitCost: "100",
+        taxInclusive: true,
+      },
+    ],
+  };
+  const purchase = await f.post("/purchases", body);
+  await f.post(`/purchases/${purchase.id}/complete`, {});
+  await f.post("/purchases", { ...body, supplierInvoice: "STAT-DRAFT" });
+  const query = { branchId: "main", from: "2026-11-28", to: "2026-11-28" };
+  const result = await f.get("/dashboard/summary", query);
+  assert.equal(result.purchaseValue, "200.00");
+  assert.equal(result.purchaseInvoices, 1);
+  assert.equal(
+    (
+      await f.get("/dashboard/summary", {
+        ...query,
+        from: "2026-11-29",
+        to: "2026-11-29",
+      })
+    ).purchaseValue,
+    "0.00",
+  );
+  assert.equal(
+    (await f.get("/dashboard/summary", { ...query, branchId: "other" }))
+      .purchaseValue,
+    "0.00",
+  );
+  const staffId = randomUUID();
+  await db().doc(`profiles/${staffId}`).set({ shopId: f.actor.shopId });
+  await db()
+    .doc(`shops/${f.actor.shopId}/members/${staffId}`)
+    .set({
+      isOwner: false,
+      isActive: true,
+      permissions: ["reports.view"],
+      branchIds: ["main"],
+    });
   const restricted = await context(staffId);
-  const safe = await read(restricted, u => getRoute(u, '/dashboard/summary', query));
+  const safe = await read(restricted, (u) =>
+    getRoute(u, "/dashboard/summary", query),
+  );
   assert.equal(safe.purchaseValue, undefined);
   assert.equal(safe.purchaseInvoices, undefined);
   assert.equal(safe.grossProfit, undefined);
 });
 
-test('revision read cache reduces repeat reads, invalidates after writes and never drives financial posting', async () => {
- const f=await fixture(), added=await quick(f), pid=await customer(f);
- const query={branchId:'main',from:'2026-11-01',to:'2026-11-30'};
- const stats=()=>read(f.actor,async u=>({value:await getRoute(u,'/dashboard/summary',query),metrics:u.readMetrics}));
- const cold=await stats(), warm=await stats();
- assert.deepEqual(warm.value,cold.value);
- assert(cold.metrics.documents>0);
- assert.equal(warm.metrics.documents,0);
- assert(warm.metrics.cacheHits>0);
- // Poison a caller's DTO: later responses and posting must still use original data.
- await read(f.actor,async u=>{const rows=await u.list('balances');rows[0].quantity=10000;});
- const invoice=await sell(f,pid,added.product.id);
- assert(invoice.id);
- const fresh=await stats();
- assert(fresh.metrics.documents>0);
- assert.equal(fresh.value.invoices,1);
- assert.equal((await f.get('/inventory/balances')).items[0].quantity,9);
- const staffId=randomUUID();
- await db().doc(`profiles/${staffId}`).set({shopId:f.actor.shopId});
- await db().doc(`shops/${f.actor.shopId}/members/${staffId}`).set({isOwner:false,isActive:true,permissions:['reports.view'],branchIds:['main']});
- const staff=await context(staffId), safe=await read(staff,u=>getRoute(u,'/dashboard/summary',query));
- assert.equal(safe.grossProfit,undefined); assert.equal(safe.purchaseValue,undefined);
- await db().doc(`shops/${f.actor.shopId}/members/${staffId}`).update({isActive:false});
- await assert.rejects(()=>read(staff,u=>getRoute(u,'/dashboard/summary',query)),/disabled/);
-});
-
-test('combined workspace and catalogue reads preserve the existing authorized endpoint data', async()=>{
- const f=await fixture();
- const combined=await f.get('/workspace/bootstrap'),lookups=await f.get('/catalog/lookups');
- assert.deepEqual(combined.business,await f.get('/business'));
- assert.deepEqual(combined.branches,await f.get('/branches'));
- assert.deepEqual(combined.billing,await f.get('/billing-context'));
- assert.deepEqual(combined.states,await f.get('/gst-states'));
- assert.deepEqual(lookups.categories,await f.get('/categories'));
- assert.deepEqual(lookups.brands,await f.get('/brands'));
- assert.deepEqual(lookups.taxes,await f.get('/tax-rates'));
-});
-
-test('HTTP thermal labels validate options, isolate shops and never mutate stock', async () => {
-  const f = await fixture(), other = await fixture(), p = await quick(f), foreign = await quick(other);
-  await getAuth().createUser({uid:f.actor.id,email:f.actor.email,emailVerified:true});
-  const custom = await getAuth().createCustomToken(f.actor.id);
-  const signed = await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake`, {
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true}),
+test("revision read cache reduces repeat reads, invalidates after writes and never drives financial posting", async () => {
+  const f = await fixture(),
+    added = await quick(f),
+    pid = await customer(f);
+  const query = { branchId: "main", from: "2026-11-01", to: "2026-11-30" };
+  const stats = () =>
+    read(f.actor, async (u) => ({
+      value: await getRoute(u, "/dashboard/summary", query),
+      metrics: u.readMetrics,
+    }));
+  const cold = await stats(),
+    warm = await stats();
+  assert.deepEqual(warm.value, cold.value);
+  assert(cold.metrics.documents > 0);
+  assert.equal(warm.metrics.documents, 0);
+  assert(warm.metrics.cacheHits > 0);
+  // Poison a caller's DTO: later responses and posting must still use original data.
+  await read(f.actor, async (u) => {
+    const rows = await u.list("balances");
+    rows[0].quantity = 10000;
   });
-  const token = ((await signed.json()) as Row).idToken, server = app.listen(0);
-  const root = db().doc(`shops/${f.actor.shopId}`), before = (await root.get()).data()!.revision;
+  const invoice = await sell(f, pid, added.product.id);
+  assert(invoice.id);
+  const fresh = await stats();
+  assert(fresh.metrics.documents > 0);
+  assert.equal(fresh.value.invoices, 1);
+  assert.equal((await f.get("/inventory/balances")).items[0].quantity, 9);
+  const staffId = randomUUID();
+  await db().doc(`profiles/${staffId}`).set({ shopId: f.actor.shopId });
+  await db()
+    .doc(`shops/${f.actor.shopId}/members/${staffId}`)
+    .set({
+      isOwner: false,
+      isActive: true,
+      permissions: ["reports.view"],
+      branchIds: ["main"],
+    });
+  const staff = await context(staffId),
+    safe = await read(staff, (u) => getRoute(u, "/dashboard/summary", query));
+  assert.equal(safe.grossProfit, undefined);
+  assert.equal(safe.purchaseValue, undefined);
+  await db()
+    .doc(`shops/${f.actor.shopId}/members/${staffId}`)
+    .update({ isActive: false });
+  await assert.rejects(
+    () => read(staff, (u) => getRoute(u, "/dashboard/summary", query)),
+    /disabled/,
+  );
+});
+
+test("combined workspace and catalogue reads preserve the existing authorized endpoint data", async () => {
+  const f = await fixture();
+  const combined = await f.get("/workspace/bootstrap"),
+    lookups = await f.get("/catalog/lookups");
+  assert.deepEqual(combined.business, await f.get("/business"));
+  assert.deepEqual(combined.branches, await f.get("/branches"));
+  assert.deepEqual(combined.billing, await f.get("/billing-context"));
+  assert.deepEqual(combined.states, await f.get("/gst-states"));
+  assert.deepEqual(lookups.categories, await f.get("/categories"));
+  assert.deepEqual(lookups.brands, await f.get("/brands"));
+  assert.deepEqual(lookups.taxes, await f.get("/tax-rates"));
+});
+
+test("HTTP thermal labels validate options, isolate shops and never mutate stock", async () => {
+  const f = await fixture(),
+    other = await fixture(),
+    p = await quick(f),
+    foreign = await quick(other);
+  await getAuth().createUser({
+    uid: f.actor.id,
+    email: f.actor.email,
+    emailVerified: true,
+  });
+  const custom = await getAuth().createCustomToken(f.actor.id);
+  const signed = await fetch(
+    `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: custom, returnSecureToken: true }),
+    },
+  );
+  const token = ((await signed.json()) as Row).idToken,
+    server = app.listen(0);
+  const root = db().doc(`shops/${f.actor.shopId}`),
+    before = (await root.get()).data()!.revision;
   try {
     const base = `http://127.0.0.1:${(server.address() as any).port}/api/v1/inventory/labels/pdf`;
-    const get = (q:Row) => fetch(`${base}?${new URLSearchParams({kind:'product',ids:p.product.id,...q})}`,{headers:{Authorization:`Bearer ${token}`}});
-    const printed = await get({showPrice:'true',copies:'2',size:'50x30'});
-    assert.equal(printed.status,200);
+    const get = (q: Row) =>
+      fetch(
+        `${base}?${new URLSearchParams({ kind: "product", ids: p.product.id, ...q })}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+    const printed = await get({
+      showPrice: "true",
+      copies: "2",
+      size: "50x30",
+    });
+    assert.equal(printed.status, 200);
     const bytes = Buffer.from(await printed.arrayBuffer());
-    assert.equal(bytes.subarray(0,4).toString(),'%PDF');
-    assert.equal((bytes.toString('latin1').match(/\/Type \/Page\b/g)??[]).length,2);
-    for (const q of [{showPrice:'yes'},{copies:'1.5'},{kind:'bad'},{size:'bad'}]) assert.equal((await get(q)).status,400);
-    assert.equal((await get({ids:foreign.product.id})).status,404);
+    assert.equal(bytes.subarray(0, 4).toString(), "%PDF");
+    assert.equal(
+      (bytes.toString("latin1").match(/\/Type \/Page\b/g) ?? []).length,
+      2,
+    );
+    for (const q of [
+      { showPrice: "yes" },
+      { copies: "1.5" },
+      { kind: "bad" },
+      { size: "bad" },
+    ])
+      assert.equal((await get(q)).status, 400);
+    assert.equal((await get({ ids: foreign.product.id })).status, 404);
     // A second branch's physical device must not be accessible to a main-only staff member.
-    const remote = await f.post('/branches',{name:'Other branch',code:'OTHR'}), device = await stock(f,true);
-    const unit = (await f.get('/inventory')).items[0];
-    await db().doc(`shops/${f.actor.shopId}/units/${unit.id}`).update({branchId:remote.id});
-    await db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`).update({isOwner:false,permissions:['reports.export','inventory.view'],branchIds:['main']});
-    assert.equal((await get({kind:'unit',ids:unit.id})).status,403);
-    await db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`).update({permissions:['inventory.view']});
-    assert.equal((await get({})).status,403);
-    assert.equal((await f.get('/inventory/balances')).items[0].quantity,10);
+    const remote = await f.post("/branches", {
+        name: "Other branch",
+        code: "OTHR",
+      }),
+      device = await stock(f, true);
+    const unit = (await f.get("/inventory")).items[0];
+    await db()
+      .doc(`shops/${f.actor.shopId}/units/${unit.id}`)
+      .update({ branchId: remote.id });
+    await db()
+      .doc(`shops/${f.actor.shopId}/members/${f.actor.id}`)
+      .update({
+        isOwner: false,
+        permissions: ["reports.export", "inventory.view"],
+        branchIds: ["main"],
+      });
+    assert.equal((await get({ kind: "unit", ids: unit.id })).status, 403);
+    await db()
+      .doc(`shops/${f.actor.shopId}/members/${f.actor.id}`)
+      .update({ permissions: ["inventory.view"] });
+    assert.equal((await get({})).status, 403);
+    assert.equal((await f.get("/inventory/balances")).items[0].quantity, 10);
     // Only the explicit fixture commands advanced revision, never the label reads.
-    assert.equal((await root.get()).data()!.revision,before+2);
-  } finally {await new Promise<void>(resolve=>server.close(()=>resolve()));}
+    assert.equal((await root.get()).data()!.revision, before + 2);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
-test('provider receipts are idempotent, concurrent limits hold and customer LenDen never changes',async()=>{
- const f=await fixture(),pid=await customer(f),p=await quick(f),sale=await sell(f,pid,p.product.id,{finance:{provider:'BAJAJ',customerDownPayment:'18'},payments:[{method:1,amount:'10'}]});
- const before=(await f.get('/lenden/summary')).lenaHai,body={amount:'60',method:4,reference:'BANK-ONE',direction:'In',businessDate:'2026-11-28'},key=randomUUID(),path=`/finance/${sale.id}/settlements`;
- const result=await f.post(path,body,key);assert.equal((await f.post(path,body,key)).id,result.id);
- assert.equal((await f.get(`/finance/${sale.id}`)).invoice.remaining,'40.00');
- const concurrent=await Promise.allSettled([f.post(path,{...body,amount:'30',reference:'BANK-TWO'}),f.post(path,{...body,amount:'30',reference:'BANK-THREE'})]);
- assert.equal(concurrent.filter(r=>r.status==='fulfilled').length,1);
- assert.equal((await f.get('/lenden/summary')).lenaHai,before);
- assert.equal((await f.get(`/finance/${sale.id}`)).invoice.remaining,'10.00');
- const other=await fixture();await assert.rejects(()=>other.get(`/finance/${sale.id}`),/not found/); // No cross-shop invoice disclosure.
+test("provider receipts are idempotent, concurrent limits hold and customer LenDen never changes", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    p = await quick(f),
+    sale = await sell(f, pid, p.product.id, {
+      finance: { provider: "BAJAJ", customerDownPayment: "18" },
+      payments: [{ method: 1, amount: "10" }],
+    });
+  const before = (await f.get("/lenden/summary")).lenaHai,
+    body = {
+      amount: "60",
+      method: 4,
+      reference: "BANK-ONE",
+      direction: "In",
+      businessDate: "2026-11-28",
+    },
+    key = randomUUID(),
+    path = `/finance/${sale.id}/settlements`;
+  const result = await f.post(path, body, key);
+  assert.equal((await f.post(path, body, key)).id, result.id);
+  assert.equal((await f.get(`/finance/${sale.id}`)).invoice.remaining, "40.00");
+  const concurrent = await Promise.allSettled([
+    f.post(path, { ...body, amount: "30", reference: "BANK-TWO" }),
+    f.post(path, { ...body, amount: "30", reference: "BANK-THREE" }),
+  ]);
+  assert.equal(concurrent.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await f.get("/lenden/summary")).lenaHai, before);
+  assert.equal((await f.get(`/finance/${sale.id}`)).invoice.remaining, "10.00");
+  const other = await fixture();
+  await assert.rejects(() => other.get(`/finance/${sale.id}`), /not found/); // No cross-shop invoice disclosure.
 });
-test('daily closing preserves snapshots, flags late changes and requires owner review after revision',async()=>{
- const f=await fixture(),pid=await customer(f);
- const day={branchId:'main',businessDate:'2026-11-28',openingCash:'100'};
- await f.post('/payments',{branchId:'main',partyId:pid,direction:'In',method:1,amount:'20',businessDate:day.businessDate});
- let preview=await f.get('/daily-closing/preview',day);assert.equal(preview.expectedCash,'120.00');
- const saved=await f.post('/daily-closing',{...day,actualCash:'120',previewToken:preview.previewToken});let closing=await f.get(`/daily-closing/${saved.id}`);
- assert.equal(closing.lateChanges,false);
- await f.post('/payments',{branchId:'main',partyId:pid,direction:'In',method:1,amount:'5',businessDate:day.businessDate});
- assert.equal((await f.get(`/daily-closing/${saved.id}`)).lateChanges,true);
- await assert.rejects(()=>f.post(`/daily-closing/${saved.id}/review`,{...day,expectedRevision:closing.revision,note:'checked'}),/changed/);
- preview=await f.get('/daily-closing/preview',day);
- await f.post('/daily-closing',{...day,actualCash:'124',note:'One rupee short',reason:'Late receipt included',expectedRevision:closing.revision,previewToken:preview.previewToken});
- closing=await f.get(`/daily-closing/${saved.id}`);assert.equal(closing.expectedCash,'125.00');assert.equal(closing.difference,'-1.00');assert.equal(closing.versions.length,1);assert.equal(closing.versions[0].actualCash,'120.00');
- await f.post(`/daily-closing/${saved.id}/review`,{...day,expectedRevision:closing.revision,note:'Count verified'});
- assert.equal((await f.get(`/daily-closing/${saved.id}`)).status,'Reviewed');
- await assert.rejects(()=>f.post('/daily-closing',{...day,actualCash:'125',previewToken:preview.previewToken}),/already exists|changed/);
- const snap=await snapshot(f.actor.shopId);assert.equal(snap.collections.dailyClosings.length,1);assert.equal(snap.collections.closingVersions.length,1);
- const target=`drill-${randomUUID()}`;await restoreToEmulator(snap,target);assert.equal((await db().doc(`shops/${target}/dailyClosings/${saved.id}`).get()).get('status'),'Reviewed');
+test("daily closing preserves snapshots, flags late changes and requires owner review after revision", async () => {
+  const f = await fixture(),
+    pid = await customer(f);
+  const day = {
+    branchId: "main",
+    businessDate: "2026-11-28",
+    openingCash: "100",
+  };
+  await f.post("/payments", {
+    branchId: "main",
+    partyId: pid,
+    direction: "In",
+    method: 1,
+    amount: "20",
+    businessDate: day.businessDate,
+  });
+  let preview = await f.get("/daily-closing/preview", day);
+  assert.equal(preview.expectedCash, "120.00");
+  const saved = await f.post("/daily-closing", {
+    ...day,
+    actualCash: "120",
+    previewToken: preview.previewToken,
+  });
+  let closing = await f.get(`/daily-closing/${saved.id}`);
+  assert.equal(closing.lateChanges, false);
+  await f.post("/payments", {
+    branchId: "main",
+    partyId: pid,
+    direction: "In",
+    method: 1,
+    amount: "5",
+    businessDate: day.businessDate,
+  });
+  assert.equal((await f.get(`/daily-closing/${saved.id}`)).lateChanges, true);
+  await assert.rejects(
+    () =>
+      f.post(`/daily-closing/${saved.id}/review`, {
+        ...day,
+        expectedRevision: closing.revision,
+        note: "checked",
+      }),
+    /changed/,
+  );
+  preview = await f.get("/daily-closing/preview", day);
+  await f.post("/daily-closing", {
+    ...day,
+    actualCash: "124",
+    note: "One rupee short",
+    reason: "Late receipt included",
+    expectedRevision: closing.revision,
+    previewToken: preview.previewToken,
+  });
+  closing = await f.get(`/daily-closing/${saved.id}`);
+  assert.equal(closing.expectedCash, "125.00");
+  assert.equal(closing.difference, "-1.00");
+  assert.equal(closing.versions.length, 1);
+  assert.equal(closing.versions[0].actualCash, "120.00");
+  await f.post(`/daily-closing/${saved.id}/review`, {
+    ...day,
+    expectedRevision: closing.revision,
+    note: "Count verified",
+  });
+  assert.equal((await f.get(`/daily-closing/${saved.id}`)).status, "Reviewed");
+  await assert.rejects(
+    () =>
+      f.post("/daily-closing", {
+        ...day,
+        actualCash: "125",
+        previewToken: preview.previewToken,
+      }),
+    /already exists|changed/,
+  );
+  const snap = await snapshot(f.actor.shopId);
+  assert.equal(snap.collections.dailyClosings.length, 1);
+  assert.equal(snap.collections.closingVersions.length, 1);
+  const target = `drill-${randomUUID()}`;
+  await restoreToEmulator(snap, target);
+  assert.equal(
+    (await db().doc(`shops/${target}/dailyClosings/${saved.id}`).get()).get(
+      "status",
+    ),
+    "Reviewed",
+  );
 });
-test('customer and device histories aggregate matching records and respect view and shop boundaries',async()=>{
- const f=await fixture(),pid=await customer(f),other=await customer(f,{name:'Other',phone:'9876500999'});await stock(f,true);const unit=(await f.get('/inventory')).items[0];
- const sale=await sell(f,pid,unit.productVariantId,{items:[{productVariantId:unit.productVariantId,stockUnitId:unit.id,quantity:1,unitPrice:'118',taxInclusive:true}]});
- const device=await f.get(`/inventory/${unit.id}/history`);assert(device.items.some((e:Row)=>e.kind==='Invoice'&&e.sourceId===sale.id));
- const history=await f.get(`/customers/${pid}/history`);assert(history.items.some((e:Row)=>e.kind==='Invoice'));assert.equal((await f.get(`/customers/${other}/history`)).totalItems,0);
- const foreign=await fixture();await assert.rejects(()=>foreign.get(`/customers/${pid}/history`),/not found/);
- await db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`).update({isOwner:false,permissions:['customers.view'],branchIds:['main']});
- const privateHistory=await f.get(`/customers/${pid}/history`);assert(!privateHistory.items.some((e:Row)=>['Ledger','Invoice','Payment'].includes(e.kind)));
- await assert.rejects(()=>f.get('/owner-alerts'),/owner/);
+test("customer and device histories aggregate matching records and respect view and shop boundaries", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    other = await customer(f, { name: "Other", phone: "9876500999" });
+  await stock(f, true);
+  const unit = (await f.get("/inventory")).items[0];
+  const sale = await sell(f, pid, unit.productVariantId, {
+    items: [
+      {
+        productVariantId: unit.productVariantId,
+        stockUnitId: unit.id,
+        quantity: 1,
+        unitPrice: "118",
+        taxInclusive: true,
+      },
+    ],
+  });
+  const device = await f.get(`/inventory/${unit.id}/history`);
+  assert(
+    device.items.some(
+      (e: Row) => e.kind === "Invoice" && e.sourceId === sale.id,
+    ),
+  );
+  const history = await f.get(`/customers/${pid}/history`);
+  assert(history.items.some((e: Row) => e.kind === "Invoice"));
+  assert.equal((await f.get(`/customers/${other}/history`)).totalItems, 0);
+  const foreign = await fixture();
+  await assert.rejects(
+    () => foreign.get(`/customers/${pid}/history`),
+    /not found/,
+  );
+  await db()
+    .doc(`shops/${f.actor.shopId}/members/${f.actor.id}`)
+    .update({
+      isOwner: false,
+      permissions: ["customers.view"],
+      branchIds: ["main"],
+    });
+  const privateHistory = await f.get(`/customers/${pid}/history`);
+  assert(
+    !privateHistory.items.some((e: Row) =>
+      ["Ledger", "Invoice", "Payment"].includes(e.kind),
+    ),
+  );
+  await assert.rejects(() => f.get("/owner-alerts"), /owner/);
 });
-test('temporary support is read-only even with forged write rights and expiry blocks server and direct status reads',async()=>{
- const f=await fixture(),ref=db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`);
- await ref.update({isOwner:false,supportReadOnly:true,permissions:['inventory.view','payments.create'],accessExpiresAtUtc:new Date(Date.now()+3600000).toISOString(),accessExpiresAtMillis:Date.now()+3600000});
- await f.get('/inventory');await assert.rejects(()=>f.post('/payments',{}),/Read-only support/);
- await ref.update({accessExpiresAtUtc:new Date(Date.now()-1000).toISOString(),accessExpiresAtMillis:Date.now()-1000});
- await assert.rejects(()=>f.get('/inventory'),/expired/);await assert.rejects(()=>context(f.actor.id),/expired/);
- await db().doc(`shops/${f.actor.shopId}/publicStatus/sync`).set({backup:'ready'});
- const client=rules.authenticatedContext(f.actor.id,{email_verified:true}).firestore();await assertFails(getDoc(doc(client,`shops/${f.actor.shopId}/publicStatus/sync`)));
+test("temporary support is read-only even with forged write rights and expiry blocks server and direct status reads", async () => {
+  const f = await fixture(),
+    ref = db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`);
+  await ref.update({
+    isOwner: false,
+    supportReadOnly: true,
+    permissions: ["inventory.view", "payments.create"],
+    accessExpiresAtUtc: new Date(Date.now() + 3600000).toISOString(),
+    accessExpiresAtMillis: Date.now() + 3600000,
+  });
+  await f.get("/inventory");
+  await assert.rejects(() => f.post("/payments", {}), /Read-only support/);
+  await ref.update({
+    accessExpiresAtUtc: new Date(Date.now() - 1000).toISOString(),
+    accessExpiresAtMillis: Date.now() - 1000,
+  });
+  await assert.rejects(() => f.get("/inventory"), /expired/);
+  await assert.rejects(() => context(f.actor.id), /expired/);
+  await db()
+    .doc(`shops/${f.actor.shopId}/publicStatus/sync`)
+    .set({ backup: "ready" });
+  const client = rules
+    .authenticatedContext(f.actor.id, { email_verified: true })
+    .firestore();
+  await assertFails(
+    getDoc(doc(client, `shops/${f.actor.shopId}/publicStatus/sync`)),
+  );
 });
 
-test('financed returns create provider credit, actual provider refunds settle it and erroneous entries remain auditable',async()=>{
- const f=await fixture(),pid=await customer(f),p=await quick(f),sale=await sell(f,pid,p.product.id,{finance:{provider:'BAJAJ',customerDownPayment:'18'},payments:[{method:1,amount:'18'}]});
- const path=`/finance/${sale.id}/settlements`,entry=await f.post(path,{direction:'In',amount:'100',method:4,reference:'PROVIDER-PAID',businessDate:'2026-11-28'});
- await f.post(`/sales/${sale.id}/returns`,{businessDate:'2026-11-28',reason:'Returned charger',items:[{saleItemId:sale.items[0].id,quantity:1,disposition:'Restock'}],refund:{amount:'18',method:1}});
- assert.equal((await f.get(`/finance/${sale.id}`)).invoice.remaining,'-100.00');
- await f.post(path,{direction:'Out',amount:'100',method:4,reference:'PROVIDER-REFUND',businessDate:'2026-11-28'});
- assert.equal((await f.get(`/finance/${sale.id}`)).invoice.remaining,'0.00');assert.equal((await f.get('/lenden/summary')).lenaHai,'0.00');
- await f.post(`${path}/${entry.id}/reverse`,{reason:'Duplicate bank statement entry'});
- const detail=await f.get(`/finance/${sale.id}`);assert.equal(detail.settlements.length,2);assert(detail.settlements.find((e:Row)=>e.id===entry.id).isReversed);assert.equal(detail.invoice.received,'-100.00');
- const snap=await snapshot(f.actor.shopId),target=`drill-${randomUUID()}`;await restoreToEmulator(snap,target);assert.equal((await db().collection(`shops/${target}/financeSettlements`).get()).size,2);
+test("financed returns create provider credit, actual provider refunds settle it and erroneous entries remain auditable", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    p = await quick(f),
+    sale = await sell(f, pid, p.product.id, {
+      finance: { provider: "BAJAJ", customerDownPayment: "18" },
+      payments: [{ method: 1, amount: "18" }],
+    });
+  const path = `/finance/${sale.id}/settlements`,
+    entry = await f.post(path, {
+      direction: "In",
+      amount: "100",
+      method: 4,
+      reference: "PROVIDER-PAID",
+      businessDate: "2026-11-28",
+    });
+  await f.post(`/sales/${sale.id}/returns`, {
+    businessDate: "2026-11-28",
+    reason: "Returned charger",
+    items: [
+      { saleItemId: sale.items[0].id, quantity: 1, disposition: "Restock" },
+    ],
+    refund: { amount: "18", method: 1 },
+  });
+  assert.equal(
+    (await f.get(`/finance/${sale.id}`)).invoice.remaining,
+    "-100.00",
+  );
+  await f.post(path, {
+    direction: "Out",
+    amount: "100",
+    method: 4,
+    reference: "PROVIDER-REFUND",
+    businessDate: "2026-11-28",
+  });
+  assert.equal((await f.get(`/finance/${sale.id}`)).invoice.remaining, "0.00");
+  assert.equal((await f.get("/lenden/summary")).lenaHai, "0.00");
+  await f.post(`${path}/${entry.id}/reverse`, {
+    reason: "Duplicate bank statement entry",
+  });
+  const detail = await f.get(`/finance/${sale.id}`);
+  assert.equal(detail.settlements.length, 2);
+  assert(detail.settlements.find((e: Row) => e.id === entry.id).isReversed);
+  assert.equal(detail.invoice.received, "-100.00");
+  const snap = await snapshot(f.actor.shopId),
+    target = `drill-${randomUUID()}`;
+  await restoreToEmulator(snap, target);
+  assert.equal(
+    (await db().collection(`shops/${target}/financeSettlements`).get()).size,
+    2,
+  );
 });
-test('finance exports match provider, status, search and invoice-date filters across pagination',async()=>{
- const f=await fixture(),pid=await customer(f),p=await quick(f);await sell(f,pid,p.product.id,{finance:{provider:'BAJAJ',customerDownPayment:'18'}});await sell(f,pid,p.product.id,{finance:{provider:'TVS',customerDownPayment:'18'}});
- const rows=await f.get('/finance/export',{provider:'BAJAJ',status:'pending',from:'2026-11-28',to:'2026-11-28',search:'Customer',pageSize:1,page:99});assert.equal(rows.length,1);assert.equal(rows[0].provider,'BAJAJ');
- assert.equal((await f.get('/finance/export',{provider:'DMI'})).length,0);
- await db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`).update({isOwner:false,permissions:['sales.view','reports.view'],branchIds:['main']});await assert.rejects(()=>f.get('/finance/export'),/role/);
+test("finance exports match provider, status, search and invoice-date filters across pagination", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    p = await quick(f);
+  await sell(f, pid, p.product.id, {
+    finance: { provider: "BAJAJ", customerDownPayment: "18" },
+  });
+  await sell(f, pid, p.product.id, {
+    finance: { provider: "TVS", customerDownPayment: "18" },
+  });
+  const rows = await f.get("/finance/export", {
+    provider: "BAJAJ",
+    status: "pending",
+    from: "2026-11-28",
+    to: "2026-11-28",
+    search: "Customer",
+    pageSize: 1,
+    page: 99,
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].provider, "BAJAJ");
+  assert.equal((await f.get("/finance/export", { provider: "DMI" })).length, 0);
+  await db()
+    .doc(`shops/${f.actor.shopId}/members/${f.actor.id}`)
+    .update({
+      isOwner: false,
+      permissions: ["sales.view", "reports.view"],
+      branchIds: ["main"],
+    });
+  await assert.rejects(() => f.get("/finance/export"), /role/);
 });
 
-test('cash finance receipts reconcile in staff shifts as well as shop-wide daily closing',async()=>{
- const f=await fixture(),pid=await customer(f),p=await quick(f),sale=await sell(f,pid,p.product.id,{finance:{provider:'BAJAJ',customerDownPayment:'18'}}),shift=await f.post('/shifts',{branchId:'main',openingCash:'50'});
- await f.post(`/finance/${sale.id}/settlements`,{direction:'In',amount:'100',method:1,reference:'Cash from provider',businessDate:'2026-11-28'});
- const current=await f.get(`/shifts/${shift.id}`);await f.post(`/shifts/${shift.id}/close`,{expectedRevision:current.revision,actualCash:'150'});
- assert.equal((await f.get(`/shifts/${shift.id}`)).expectedCash,'150.00');
+test("cash finance receipts reconcile in staff shifts as well as shop-wide daily closing", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    p = await quick(f),
+    sale = await sell(f, pid, p.product.id, {
+      finance: { provider: "BAJAJ", customerDownPayment: "18" },
+    }),
+    shift = await f.post("/shifts", { branchId: "main", openingCash: "50" });
+  await f.post(`/finance/${sale.id}/settlements`, {
+    direction: "In",
+    amount: "100",
+    method: 1,
+    reference: "Cash from provider",
+    businessDate: "2026-11-28",
+  });
+  const current = await f.get(`/shifts/${shift.id}`);
+  await f.post(`/shifts/${shift.id}/close`, {
+    expectedRevision: current.revision,
+    actualCash: "150",
+  });
+  assert.equal((await f.get(`/shifts/${shift.id}`)).expectedCash, "150.00");
 });
 
-test('owner explicitly creates bounded read-only support, invalid scopes create no Auth account and access changes stay audited',async()=>{
- const f=await fixture();await getAuth().createUser({uid:f.actor.id,email:f.actor.email,emailVerified:true});const custom=await getAuth().createCustomToken(f.actor.id),authResponse=await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})});
- const token=((await authResponse.json()) as Row).idToken,server=app.listen(0);
+test("owner explicitly creates bounded read-only support, invalid scopes create no Auth account and access changes stay audited", async () => {
+  const f = await fixture();
+  await getAuth().createUser({
+    uid: f.actor.id,
+    email: f.actor.email,
+    emailVerified: true,
+  });
+  const custom = await getAuth().createCustomToken(f.actor.id),
+    authResponse = await fetch(
+      `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: custom, returnSecureToken: true }),
+      },
+    );
+  const token = ((await authResponse.json()) as Row).idToken,
+    server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${(server.address() as any).port}/api/v1`,
+      body = {
+        requestKey: randomUUID(),
+        login: `support-${randomUUID()}@example.test`,
+        password: "Temporary-Support-Password-123",
+        displayName: "Approved support",
+        phone: "+919000000002",
+        permissions: ["inventory.view"],
+        branchIds: ["main"],
+        supportReadOnly: true,
+        accessExpiresAtUtc: new Date(Date.now() + 3600000).toISOString(),
+      };
+    const send = (path: string, value: Row) =>
+      fetch(`${base}${path}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(value),
+      });
+    const invalid = {
+      ...body,
+      login: `bad-support-${randomUUID()}@example.test`,
+      permissions: ["payments.create"],
+    };
+    assert.equal((await send("/staff/create", invalid)).status, 400);
+    await assert.rejects(
+      () => getAuth().getUserByEmail(invalid.login),
+      /no user|not found|no user record/i,
+    );
+    const response = await send("/staff/create", body);
+    assert.equal(response.status, 200);
+    const member = (await response.json()) as Row,
+      profile = await context(member.id);
+    assert.equal(profile.supportReadOnly, true);
+    assert(profile.accessExpiresAtMillis > Date.now());
+    assert.deepEqual(profile.permissions, ["inventory.view"]);
+    const audit = await db()
+      .collection(`shops/${f.actor.shopId}/audit`)
+      .where("resourceId", "==", member.id)
+      .get();
+    assert(audit.size > 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("collection follow-ups persist contact dates and clearing promises removes false owner alerts", async () => {
+  const f = await fixture(),
+    pid = await customer(f);
+  await f.post("/lenden/entries", {
+    branchId: "main",
+    customerId: pid,
+    direction: "Out",
+    amount: "100",
+    businessDate: "2024-01-01",
+    note: "First advance",
+  });
+  await f.post("/lenden/followups", {
+    branchId: "main",
+    customerId: pid,
+    kind: "Promise",
+    promiseDate: "2020-01-01",
+    nextContactDate: "2020-01-02",
+    note: "Will pay after market",
+  });
+  let row = (await f.get("/lenden/accounts", { collection: "contact_due" }))
+    .items[0];
+  assert.equal(row.nextContactDate, "2020-01-02");
+  assert.equal(row.promiseDate, "2020-01-01");
+  assert(
+    (await f.get("/owner-alerts")).items.some(
+      (r: Row) => r.title === "Overdue promise",
+    ),
+  );
+  await f.post("/lenden/followups", {
+    branchId: "main",
+    customerId: pid,
+    kind: "ClearPromise",
+    note: "Payment date no longer agreed",
+  });
+  assert.equal(
+    (await f.get("/lenden/accounts", { collection: "overdue" })).totalItems,
+    0,
+  );
+  assert(
+    !(await f.get("/owner-alerts")).items.some(
+      (r: Row) => r.title === "Overdue promise",
+    ),
+  );
+  assert.equal(
+    (await f.get("/lenden/accounts", { collection: "contact_due" })).totalItems,
+    1,
+  );
+  await f.post("/lenden/followups", {
+    branchId: "main",
+    customerId: pid,
+    kind: "ClearContact",
+    nextContactDate: "2099-01-01",
+    note: "No further contact scheduled",
+  });
+  assert.equal(
+    (await f.get("/lenden/accounts", { collection: "contact_due" })).totalItems,
+    0,
+  );
+  await f.post("/lenden/followups", {
+    branchId: "main",
+    customerId: pid,
+    kind: "Unreachable",
+    nextContactDate: "2020-01-02",
+    note: "Retry after opening",
+  });
+  row = (await f.get("/lenden/accounts", { collection: "contact_due" }))
+    .items[0];
+  assert.equal(row.lastOutcome, "Unreachable");
+  const snap = await snapshot(f.actor.shopId),
+    target = `drill-${randomUUID()}`;
+  await restoreToEmulator(snap, target);
+  const recovered = await db().collection(`shops/${target}/followups`).get();
+  assert(
+    recovered.docs.some(
+      (d) =>
+        d.get("nextContactDate") === "2020-01-02" &&
+        d.get("kind") === "Unreachable",
+    ),
+  );
+  await f.post(`/customers/${pid}/safety`, {
+    status: "Blacklist",
+    reason: "Internal review",
+  });
+  assert.equal(
+    (await f.get("/lenden/accounts", { collection: "contact_due" })).totalItems,
+    0,
+  );
+  assert.equal(
+    (await f.get("/lenden/accounts", { collection: "flagged" })).totalItems,
+    1,
+  );
+});
+test("customer profile hides financial balance and private collection notes without credit permission", async () => {
+  const f = await fixture(),
+    pid = await customer(f);
+  await f.post("/lenden/entries", {
+    branchId: "main",
+    customerId: pid,
+    direction: "Out",
+    amount: "100",
+    businessDate: "2024-01-01",
+    note: "Private loan",
+  });
+  await f.post("/lenden/followups", {
+    branchId: "main",
+    customerId: pid,
+    kind: "Note",
+    note: "Private collection discussion",
+  });
+  assert.equal((await f.get(`/customers/${pid}`)).balance, "100.00");
+  await db()
+    .doc(`shops/${f.actor.shopId}/members/${f.actor.id}`)
+    .update({
+      isOwner: false,
+      permissions: ["customers.view", "customers.manage"],
+      branchIds: ["main"],
+    });
+  const restricted = await f.get(`/customers/${pid}`);
+  assert(!("balance" in restricted));
+  assert.deepEqual(restricted.notes, []);
+  await assert.rejects(() => f.get(`/customers/${pid}/ledger`), /role/);
+  await assert.rejects(
+    () =>
+      f.post("/lenden/followups", {
+        branchId: "main",
+        customerId: pid,
+        kind: "Note",
+        note: "Forbidden financial note",
+      }),
+    /owner|role/,
+  );
+});
+test("customer ledger running balance survives date and search filters and another shop cannot read it", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    branchId = "main";
+  await f.post("/lenden/entries", {
+    branchId,
+    customerId: pid,
+    direction: "Out",
+    amount: "100",
+    businessDate: "2024-01-01",
+    note: "First loan",
+  });
+  await f.post("/lenden/entries", {
+    branchId,
+    customerId: pid,
+    direction: "In",
+    amount: "40",
+    businessDate: "2024-02-01",
+  });
+  await f.post("/lenden/entries", {
+    branchId,
+    customerId: pid,
+    direction: "Out",
+    amount: "80",
+    businessDate: "2025-06-06",
+    note: "Second loan",
+  });
+  const row = (
+    await f.get(`/customers/${pid}/ledger`, {
+      search: "Second loan",
+      from: "2025-01-01",
+      pageSize: 20,
+    })
+  ).items[0];
+  assert.equal(row.runningBalance, "140.00");
+  assert.equal(row.businessDate, "2025-06-06");
+  const foreign = await fixture();
+  await assert.rejects(
+    () => foreign.get(`/customers/${pid}/ledger`),
+    /not found/,
+  );
+});
+
+test("owners cannot directly forge license expiry, QR approvals or global payment configuration", async () => {
+  const f = await fixture(),
+    client = rules
+      .authenticatedContext(f.actor.id, { email_verified: true })
+      .firestore();
+  for (const path of [
+    `shops/${f.actor.shopId}/subscriptions/current`,
+    `shops/${f.actor.shopId}/licensePayments/fake`,
+    `shops/${f.actor.shopId}/manualLicenseRequests/fake`,
+    "platformBilling/config",
+    "platformManualClaims/fake",
+  ])
+    await assertFails(
+      setDoc(doc(client, path), {
+        expiresAtUtc: "2099-01-01",
+        status: "Approved",
+      }),
+    );
+  await assertFails(getDoc(doc(client, "platformManualClaims/fake")));
+});
+
+test("contact import is idempotent, duplicate safe, tenant scoped and creates no debt", async () => {
+  const f = await fixture(),
+    g = await fixture();
+  const pid = await customer(f, { safetyStatus: "Fraud" });
+  await f.post(`/customers/${pid}/safety`, {
+    status: "Fraud",
+    reason: "Test restriction",
+  });
+  const body = {
+    stateCode: "23",
+    source: "Device contacts",
+    rows: [
+      { name: "Changed blocked name", phone: "+91 9876500001" },
+      {
+        name: "Imported",
+        phone: "+91 9876500011",
+        alternatePhone: "9876500012",
+      },
+      { name: "Duplicate", phone: "9876500012" },
+    ],
+  };
+  const quote = await read(f.actor, (u) =>
+    postRoute(u, "/customers/import/quote", body),
+  );
+  assert.equal(quote.created, 1);
+  assert.equal(quote.skipped, 2);
+  const payload = { ...body, importToken: quote.importToken },
+    key = randomUUID();
+  const one = await f.post("/customers/import", payload, key),
+    replay = await f.post("/customers/import", payload, key);
+  assert.deepEqual(one, replay);
+  assert.equal(one.created, 1);
+  assert.equal((await f.post("/customers/import", payload)).created, 0);
+  const old = await f.get(`/customers/${pid}`);
+  assert.equal((old.party ?? old).name, "Customer");
+  assert.equal((old.party ?? old).safetyStatus, "Fraud");
+  assert.equal((await f.get("/lenden/accounts")).totalItems, 0);
+  const other = await read(g.actor, (u) =>
+    postRoute(u, "/customers/import/quote", body),
+  );
+  assert.equal(other.created, 2);
+  await read(f.actor, async (u) => {
+    u.actor.isOwner = false;
+    u.actor.permissions = ["customers.view"];
+    await assert.rejects(
+      () => postRoute(u, "/customers/import/quote", body),
+      /role/,
+    );
+  });
+  await assert.rejects(
+    () =>
+      f.post("/customers/import", {
+        ...payload,
+        rows: [{ name: "Tampered", phone: "9876500015" }],
+      }),
+    /Review/,
+  );
+});
+test("simultaneous contact imports cannot create two accounts for the same phone", async () => {
+  const f = await fixture(),
+    body = {
+      stateCode: "23",
+      rows: [{ name: "Concurrent", phone: "9876500077" }],
+    };
+  const q = await read(f.actor, (u) =>
+    postRoute(u, "/customers/import/quote", body),
+  );
+  const results = await Promise.all([
+    f.post("/customers/import", { ...body, importToken: q.importToken }),
+    f.post("/customers/import", { ...body, importToken: q.importToken }),
+  ]);
+  assert.equal(
+    results.reduce((sum, r) => sum + r.created, 0),
+    1,
+  );
+});
+test("alternate billing recipient changes invoice identity without moving account debt", async () => {
+  const f = await fixture(),
+    pid = await customer(f),
+    stock = await quick(f);
+  const recipient = {
+    name: "Family recipient",
+    businessName: "Recipient business",
+    phone: "9876500088",
+    address: "Other market",
+    stateCode: "23",
+    gstin: "23ABCDE1234F1Z5",
+  };
+  const profile = await f.post(`/customers/${pid}/billing-profiles`, {
+    billingDetails: recipient,
+  });
+  assert.equal(profile.profiles.length, 1);
+  assert.equal(
+    (
+      await f.post(`/customers/${pid}/billing-profiles`, {
+        billingDetails: recipient,
+      })
+    ).profiles.length,
+    1,
+  );
+  const bill = await sell(f, pid, stock.product.id, {
+    billingDetails: recipient,
+    payments: [{ method: 1, amount: "18" }],
+  });
+  assert.equal(bill.customerId, pid);
+  assert.equal(bill.customerSnapshot.name, "Customer");
+  assert.equal(bill.billToSnapshot.businessName, "Recipient business");
+  assert.equal(bill.outstanding, "100.00");
+  const accounts = await f.get("/lenden/accounts");
+  assert.equal(accounts.totalItems, 1);
+  await f.post(`/customers/${pid}/billing-profiles`, {
+    billingDetails: { ...recipient, name: "Another recipient" },
+  });
+  assert.equal(
+    (await f.get(`/sales/${bill.id}`)).billToSnapshot.name,
+    "Family recipient",
+  );
+  await assert.rejects(
+    () =>
+      sell(f, pid, stock.product.id, {
+        billingDetails: { ...recipient, stateCode: "27" },
+      }),
+    /GSTIN/,
+  );
+  await f.post(`/customers/${pid}/safety`, {
+    status: "Fraud",
+    reason: "Test restriction",
+  });
+  await assert.rejects(
+    () => sell(f, pid, stock.product.id, { billingDetails: recipient }),
+    /flag|blocked|restricted/i,
+  );
+});
+
+test("owner workbook setup resumes without duplicate links and never changes financial revisions", async () => {
+  const {prepareWorkbook,finalizeWorkbook}=await import('../../src/workbook-connection.js');
+  const f=await fixture(), before=await db().doc(`shops/${f.actor.shopId}`).get();
+  const previous=process.env.INVORA_GOOGLE_WEB_CLIENT_ID;
+  process.env.INVORA_GOOGLE_WEB_CLIENT_ID='123456789-testclient.apps.googleusercontent.com';
+  try {
+    const email=f.actor.email, requestId=randomUUID();
+    const setup=await prepareWorkbook(f.actor,email,{requestId});
+    assert.equal(setup.workbookName,'Test Mobile Shop_Shop');
+    assert.equal((await prepareWorkbook(f.actor,email,{requestId})).provisionId,setup.provisionId);
+    await assert.rejects(()=>prepareWorkbook(f.actor,email,{requestId:randomUUID()}),/another device/);
+    await assert.rejects(()=>prepareWorkbook({...f.actor,isOwner:false},email,{requestId}),/Only the shop owner/);
+    const fileId='workbook_'+randomUUID().replaceAll('-','');
+    const file={name:setup.workbookName,mimeType:'application/vnd.google-apps.spreadsheet',owners:[{emailAddress:email}],properties:{invoraShopId:f.actor.shopId,invoraProvisionId:setup.provisionId},capabilities:{canEdit:true}};
+    await assert.rejects(()=>finalizeWorkbook(f.actor,email,{requestId,spreadsheetId:fileId},async()=>{throw {response:{status:403}};}),/not confirmed/);
+    assert(!(await db().doc(`shops/${f.actor.shopId}/integrations/sheets`).get()).exists);
+    const link=await finalizeWorkbook(f.actor,email,{requestId,spreadsheetId:fileId},async()=>file);
+    assert.equal(link.linked,true);
+    assert.equal((await finalizeWorkbook(f.actor,email,{requestId,spreadsheetId:fileId},async()=>file)).spreadsheetId,fileId);
+    assert.equal((await prepareWorkbook(f.actor,email,{requestId})).spreadsheetId,fileId);
+    assert.equal((await db().doc(`shops/${f.actor.shopId}`).get()).get('revision'),before.get('revision'));
+    const status=await f.get('/sync/status');assert.equal(status.workbookOwnerEmail,email);assert(status.workbookUrl.includes(fileId));
+    const outbox=await db().collection(`shops/${f.actor.shopId}/outbox`).where('paths','array-contains','integrations/sheets').get();assert.equal(outbox.size,1);
+    assert(!JSON.stringify(outbox.docs.map(d=>d.data())).includes('access_token'));
+    const other=await fixture(), otherId=randomUUID(), otherSetup=await prepareWorkbook(other.actor,other.actor.email,{requestId:otherId});
+    await assert.rejects(()=>finalizeWorkbook(other.actor,other.actor.email,{requestId:otherId,spreadsheetId:fileId},async()=>({...file,owners:[{emailAddress:other.actor.email}],properties:{invoraShopId:other.actor.shopId,invoraProvisionId:otherSetup.provisionId}})),/belongs to another shop/);
+    assert(!(await db().doc(`shops/${other.actor.shopId}/integrations/sheets`).get()).exists);
+  } finally {if(previous===undefined)delete process.env.INVORA_GOOGLE_WEB_CLIENT_ID;else process.env.INVORA_GOOGLE_WEB_CLIENT_ID=previous;}
+});
+test("workbook setup fails visibly without a configured Google client and expired leases reuse the same file marker",async()=>{
+  const {prepareWorkbook,finalizeWorkbook}=await import('../../src/workbook-connection.js');
+  const f=await fixture(),email=f.actor.email,requestId=randomUUID(),previous=process.env.INVORA_GOOGLE_WEB_CLIENT_ID;
+  try {
+    process.env.INVORA_GOOGLE_WEB_CLIENT_ID='';
+    assert.equal((await prepareWorkbook(f.actor,email,{requestId})).configured,false);
+    assert(!(await db().doc(`shops/${f.actor.shopId}/integrations/workbookSetup`).get()).exists);
+    process.env.INVORA_GOOGLE_WEB_CLIENT_ID='123456789-testclient.apps.googleusercontent.com';
+    const first=await prepareWorkbook(f.actor,email,{requestId});
+    await db().doc(`shops/${f.actor.shopId}/integrations/workbookSetup`).update({expiresAtMs:Date.now()-1});
+    await assert.rejects(()=>finalizeWorkbook(f.actor,email,{requestId,spreadsheetId:'valid_workbook_identifier_123'},async()=>{throw new Error('must not call Google');}),/expired/);
+    const resumed=await prepareWorkbook(f.actor,email,{requestId:randomUUID()});assert.equal(resumed.provisionId,first.provisionId);
+    await db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`).update({isActive:false});
+    await assert.rejects(()=>prepareWorkbook(f.actor,email,{requestId:resumed.requestId}),/Owner access/);
+  } finally {if(previous===undefined)delete process.env.INVORA_GOOGLE_WEB_CLIENT_ID;else process.env.INVORA_GOOGLE_WEB_CLIENT_ID=previous;}
+});
+
+test('HTTP DD/MM ledger input is stored as ISO and equivalent retry cannot double-post',async()=>{
+ const f=await fixture(),party=await customer(f);
+ await getAuth().createUser({uid:f.actor.id,email:f.actor.email,emailVerified:true});
+ const custom=await getAuth().createCustomToken(f.actor.id);
+ const login=await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})});
+ const token=((await login.json()) as Row).idToken,server=app.listen(0),key=randomUUID();
  try{
-  const base=`http://127.0.0.1:${(server.address() as any).port}/api/v1`,body={requestKey:randomUUID(),login:`support-${randomUUID()}@example.test`,password:'Temporary-Support-Password-123',displayName:'Approved support',permissions:['inventory.view'],branchIds:['main'],supportReadOnly:true,accessExpiresAtUtc:new Date(Date.now()+3600000).toISOString()};
-  const send=(path:string,value:Row)=>fetch(`${base}${path}`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(value)});
-  const invalid={...body,login:`bad-support-${randomUUID()}@example.test`,permissions:['payments.create']};assert.equal((await send('/staff/create',invalid)).status,400);await assert.rejects(()=>getAuth().getUserByEmail(invalid.login),/no user|not found|no user record/i);
-  const response=await send('/staff/create',body);assert.equal(response.status,200);const member=(await response.json()) as Row,profile=await context(member.id);assert.equal(profile.supportReadOnly,true);assert(profile.accessExpiresAtMillis>Date.now());assert.deepEqual(profile.permissions,['inventory.view']);
-  const audit=await db().collection(`shops/${f.actor.shopId}/audit`).where('resourceId','==',member.id).get();assert(audit.size>0);
+   const base=`http://127.0.0.1:${(server.address() as any).port}/api/v1`;
+   const post=(businessDate:string)=>fetch(`${base}/lenden/entries`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify({branchId:'main',customerId:party,direction:'Out',amount:'100',method:1,businessDate,note:'Date regression'})});
+   const first=await post('04/03/2024');assert.equal(first.status,200,await first.clone().text());
+   const second=await post('2024-03-04');assert.equal(second.status,200);
+   const ledger=await db().collection(`shops/${f.actor.shopId}/ledger`).where('partyId','==',party).get();assert.equal(ledger.size,1);assert.equal(ledger.docs[0].get('businessDate'),'2024-03-04');
+   const filtered=await fetch(`${base}/lenden/accounts?originalFrom=01%2F03%2F2024&originalTo=31%2F03%2F2024`,{headers:{Authorization:`Bearer ${token}`}});assert.equal(filtered.status,200);assert.equal(((await filtered.json()) as Row).totalItems,1);
  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
 
-test('collection follow-ups persist contact dates and clearing promises removes false owner alerts',async()=>{
- const f=await fixture(),pid=await customer(f);
- await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'100',businessDate:'2024-01-01',note:'First advance'});
- await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Promise',promiseDate:'2020-01-01',nextContactDate:'2020-01-02',note:'Will pay after market'});
- let row=(await f.get('/lenden/accounts',{collection:'contact_due'})).items[0];
- assert.equal(row.nextContactDate,'2020-01-02');assert.equal(row.promiseDate,'2020-01-01');
- assert((await f.get('/owner-alerts')).items.some((r:Row)=>r.title==='Overdue promise'));
- await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'ClearPromise',note:'Payment date no longer agreed'});
- assert.equal((await f.get('/lenden/accounts',{collection:'overdue'})).totalItems,0);
- assert(!(await f.get('/owner-alerts')).items.some((r:Row)=>r.title==='Overdue promise'));
- assert.equal((await f.get('/lenden/accounts',{collection:'contact_due'})).totalItems,1);
- await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'ClearContact',nextContactDate:'2099-01-01',note:'No further contact scheduled'});
- assert.equal((await f.get('/lenden/accounts',{collection:'contact_due'})).totalItems,0);
- await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Unreachable',nextContactDate:'2020-01-02',note:'Retry after opening'});
- row=(await f.get('/lenden/accounts',{collection:'contact_due'})).items[0];assert.equal(row.lastOutcome,'Unreachable');
- const snap=await snapshot(f.actor.shopId),target=`drill-${randomUUID()}`;
- await restoreToEmulator(snap,target);
- const recovered=await db().collection(`shops/${target}/followups`).get();assert(recovered.docs.some(d=>d.get('nextContactDate')==='2020-01-02'&&d.get('kind')==='Unreachable'));
- await f.post(`/customers/${pid}/safety`,{status:'Blacklist',reason:'Internal review'});
- assert.equal((await f.get('/lenden/accounts',{collection:'contact_due'})).totalItems,0);
- assert.equal((await f.get('/lenden/accounts',{collection:'flagged'})).totalItems,1);
-});
-test('customer profile hides financial balance and private collection notes without credit permission',async()=>{
- const f=await fixture(),pid=await customer(f);
- await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'100',businessDate:'2024-01-01',note:'Private loan'});
- await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Note',note:'Private collection discussion'});
- assert.equal((await f.get(`/customers/${pid}`)).balance,'100.00');
- await db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`).update({isOwner:false,permissions:['customers.view','customers.manage'],branchIds:['main']});
- const restricted=await f.get(`/customers/${pid}`);assert(!('balance' in restricted));assert.deepEqual(restricted.notes,[]);
- await assert.rejects(()=>f.get(`/customers/${pid}/ledger`),/role/);
- await assert.rejects(()=>f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Note',note:'Forbidden financial note'}),/role/);
-});
-test('customer ledger running balance survives date and search filters and another shop cannot read it',async()=>{
- const f=await fixture(),pid=await customer(f),branchId='main';
- await f.post('/lenden/entries',{branchId,customerId:pid,direction:'Out',amount:'100',businessDate:'2024-01-01',note:'First loan'});
- await f.post('/lenden/entries',{branchId,customerId:pid,direction:'In',amount:'40',businessDate:'2024-02-01'});
- await f.post('/lenden/entries',{branchId,customerId:pid,direction:'Out',amount:'80',businessDate:'2025-06-06',note:'Second loan'});
- const row=(await f.get(`/customers/${pid}/ledger`,{search:'Second loan',from:'2025-01-01',pageSize:20})).items[0];
- assert.equal(row.runningBalance,'140.00');assert.equal(row.businessDate,'2025-06-06');
- const foreign=await fixture();await assert.rejects(()=>foreign.get(`/customers/${pid}/ledger`),/not found/);
+async function billingStaff(f: Awaited<ReturnType<typeof fixture>>, extra: string[] = []) {
+  const uid = `billing-${randomUUID()}`;
+  const permissions = ['sales.view', 'sales.create', 'customers.view', 'customers.manage', 'customers.credit.view', 'inventory.view', 'payments.create', ...extra];
+  const member = db().doc(`shops/${f.actor.shopId}/members/${uid}`);
+  const owner = (await db().doc(`shops/${f.actor.shopId}/members/${f.actor.id}`).get()).data()!;
+  await member.set({...owner, id: uid, displayName: 'Billing staff', isOwner: false, permissions});
+  const actor = {...f.actor, id: uid, isOwner: false, permissions};
+  return {member, actor, post: async (path: string, body: Row) => {
+    if (path === '/sales') {
+      const q = await read(actor, u => postRoute(u, '/sales/quote', body));
+      body = {...body, quoteToken: q.quoteToken};
+    }
+    return command(actor, randomUUID(), path, body, u => postRoute(u, path, body));
+  }};
+}
+
+test('billing staff can create customers and collect checkout money, but cannot collect existing LenDen through either route or spoof checkout scope', async () => {
+  const f = await fixture(), existing = await customer(f), added = await quick(f);
+  await f.post('/lenden/entries', {branchId:'main',customerId:existing,direction:'Out',amount:'500',businessDate:'2026-11-01'});
+  const staff = await billingStaff(f);
+  const created = await staff.post('/customers', {name:'New billing customer',phone:'9876500002',stateCode:'23'});
+  const bill = async (customerId: string, extra: Row) => {
+    const draft = await staff.post('/sales', {branchId:'main',customerId,businessDate:'2026-11-28',supplyStateCode:'23',items:[{productVariantId:added.product.id,quantity:1,unitPrice:'118',taxInclusive:true}], ...extra});
+    await staff.post(`/sales/${draft.id}/complete`, {});
+    return f.get(`/sales/${draft.id}`);
+  };
+  const sale = await bill(created, {payments:[{method:1,amount:'100'}]});
+  assert.equal(sale.outstanding,'18.00');
+  assert.equal((await f.get(`/customers/${created}`)).balance,'18.00');
+  const financed = await bill(existing, {finance:{provider:'BAJAJ',customerDownPayment:'38'},payments:[{method:2,amount:'20'}]});
+  assert.equal(financed.outstanding,'18.00');
+  assert.equal((await f.get(`/customers/${existing}`)).balance,'518.00');
+  const origins = (await f.get('/lenden/accounts')).items.find((r:Row)=>r.id===existing).origins;
+  assert.equal(origins.find((r:Row)=>r.sourceId===financed.id).remaining,'18.00');
+  const beforePayments = (await db().collection(`shops/${f.actor.shopId}/payments`).get()).size;
+  const beforeLedger = (await db().collection(`shops/${f.actor.shopId}/ledger`).get()).size;
+  for (const extras of [{}, {sourceId:sale.id,invoiceId:sale.id,scope:'Checkout',allocations:[{invoiceId:sale.id,amount:'5'}]}, {businessDate:'2026-11-28',autoAllocate:true}]) {
+    await assert.rejects(()=>staff.post('/payments', {branchId:'main',partyId:created,amount:'5',method:1,businessDate:'2026-11-28',...extras}), /role/);
+  }
+  await assert.rejects(()=>staff.post('/lenden/entries',{branchId:'main',customerId:created,direction:'In',amount:'5',method:1,businessDate:'2026-11-28'}),/role/);
+  assert.equal((await db().collection(`shops/${f.actor.shopId}/payments`).get()).size,beforePayments);
+  assert.equal((await db().collection(`shops/${f.actor.shopId}/ledger`).get()).size,beforeLedger);
+  assert.equal((await f.get(`/customers/${created}`)).balance,'18.00');
+  await f.post('/payments',{branchId:'main',partyId:created,amount:'18',method:1,businessDate:'2026-11-28'});
+  assert.equal((await f.get(`/customers/${created}`)).balance,'0.00');
 });
 
-test('owners cannot directly forge license expiry, QR approvals or global payment configuration',async()=>{
- const f=await fixture(),client=rules.authenticatedContext(f.actor.id,{email_verified:true}).firestore();
- for(const path of [`shops/${f.actor.shopId}/subscriptions/current`,`shops/${f.actor.shopId}/licensePayments/fake`,`shops/${f.actor.shopId}/manualLicenseRequests/fake`,'platformBilling/config','platformManualClaims/fake'])await assertFails(setDoc(doc(client,path),{expiresAtUtc:'2099-01-01',status:'Approved'}));
- await assertFails(getDoc(doc(client,'platformManualClaims/fake')));
+test('existing collections remain owner-only even with legacy staff grants or stale claims', async () => {
+  const f=await fixture(), pid=await customer(f), staff=await billingStaff(f,['payments.reverse']);
+  await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'500',method:1,businessDate:'2026-11-01'});
+  const payment=(await db().collection(`shops/${f.actor.shopId}/payments`).get()).docs[0];
+  await assert.rejects(()=>staff.post(`/payments/${payment.id}/reverse`,{reason:'Attempt to reduce prior debt'}),/role/);
+  const receipt={branchId:'main',partyId:pid,amount:'100',method:1,businessDate:'2026-11-28'};
+  await staff.member.update({permissions:[...staff.actor.permissions,'lenden.collect']});
+  await assert.rejects(()=>staff.post('/payments',receipt),/role/);
+  assert.equal((await f.get(`/customers/${pid}`)).balance,'500.00');
+  await staff.member.update({permissions:staff.actor.permissions});
+  staff.actor.permissions.push('lenden.collect'); // Simulate an old token/client view after revocation.
+  await assert.rejects(()=>staff.post('/payments',receipt),/role/);
+  assert.equal((await f.get(`/customers/${pid}`)).balance,'500.00');
+});
+
+test('staff collection request is review-only, tenant isolated, idempotent and cannot be approved into a payment', async () => {
+  const f=await fixture(), other=await fixture(), pid=await customer(f), staff=await billingStaff(f);
+  const body={branchId:'main',customerId:pid,amount:'500',businessDate:'2026-12-08',note:'Customer offered repayment',requesterName:'Forged owner',operation:'PayoutReversal'};
+  const key=randomUUID();
+  const send=()=>command(staff.actor,key,'/lenden/collection-requests',body,u=>postRoute(u,'/lenden/collection-requests',body));
+  const first=await send(), retry=await send();
+  assert.equal(first.id,retry.id); assert.equal(first.moneyPosted,false);
+  const row=await f.get(`/approvals/${first.id}`);
+  assert.equal(row.requesterName,'Billing staff');assert.equal(row.customerName,'Customer');assert.equal(row.amount,'500.00');assert.equal(row.operation,'Receive money');
+  assert.equal((await f.get('/approvals/status')).collectionAttempts,1);
+  assert.equal((await db().collection(`shops/${f.actor.shopId}/payments`).get()).size,0);
+  assert.equal((await db().collection(`shops/${f.actor.shopId}/ledger`).get()).size,0);
+  await assert.rejects(()=>other.get(`/approvals/${first.id}`),/not found/);
+  await assert.rejects(()=>staff.post(`/approvals/${first.id}/acknowledge`,{expectedRevision:row.revision,note:'Self review'}),/owner/);
+  await assert.rejects(()=>f.post(`/approvals/${first.id}/approve`,{expectedRevision:row.revision,note:'Must not collect'}),/acknowledged/);
+  await f.post(`/approvals/${first.id}/acknowledge`,{expectedRevision:row.revision,note:'I will collect personally'});
+  assert.equal((await f.get(`/approvals/${first.id}`)).status,'Reviewed');
+  assert.equal((await f.get('/approvals/status')).pending,0);
+  assert.equal((await db().collection(`shops/${f.actor.shopId}/payments`).get()).size,0);
+  assert(!((await staff.member.get()).get('permissions') as string[]).includes('lenden.collect'));
+  const badCustomer=await customer(other);
+  await assert.rejects(()=>staff.post('/lenden/collection-requests',{...body,customerId:badCustomer}),/not found/);
+});
+
+test('HTTP denied collection durably notifies owner exactly once per retry while money remains rolled back', async () => {
+  const f=await fixture(),pid=await customer(f),staff=await billingStaff(f);
+  await staff.member.update({displayName:'Rahul'});
+  await db().doc(`profiles/${staff.actor.id}`).set({shopId:f.actor.shopId});
+  await getAuth().createUser({uid:staff.actor.id,email:`${staff.actor.id}@example.test`,emailVerified:true});
+  const custom=await getAuth().createCustomToken(staff.actor.id);
+  const signed=await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})});
+  const token=((await signed.json()) as Row).idToken, server=app.listen(0);
+  try {
+    const key=randomUUID(),base=`http://127.0.0.1:${(server.address() as any).port}/api/v1`;
+    const body={branchId:'main',partyId:pid,amount:'500',method:1,businessDate:'2026-12-08'};
+    let reviewId='';
+    for(let i=0;i<2;i++) {
+      const response=await fetch(`${base}/payments`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify(body)});
+      assert.equal(response.status,403);const result=await response.json() as Row;
+      assert.equal(result.ownerNotified,true);assert(result.ownerReviewId);
+      if(reviewId) assert.equal(result.ownerReviewId,reviewId);else reviewId=result.ownerReviewId;
+    }
+    const rows=(await f.get('/approvals')).items;
+    assert.equal(rows.length,1);assert.equal(rows[0].requesterName,'Rahul');assert.equal(rows[0].amount,'500.00');assert.equal(rows[0].attemptSource,'Blocked API');
+    assert.equal((await db().collection(`shops/${f.actor.shopId}/payments`).get()).size,0);
+    assert.equal((await db().collection(`shops/${f.actor.shopId}/ledger`).get()).size,0);
+    const notices=(await f.get('/owner-alerts')).items;
+    assert(notices.some((r:Row)=>r.detail.includes('Rahul')&&r.detail.includes('500.00')&&r.detail.includes('Customer')));
+    const snap=await snapshot(f.actor.shopId);assert.equal(snap.collections.approvals.length,1);
+  } finally { await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve())); }
+});
+
+async function allocationFixture() {
+ const f=await fixture(),pid=await customer(f);
+ await f.post('/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'1000',businessDate:'2024-01-01',note:'Old account'});
+ await f.post('/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'1000',businessDate:'2025-06-06',note:'New account'});
+ const dues=(await f.get(`/customers/${pid}/open-dues`,{branchId:'main'})).items;
+ return {...f,pid,dues,receipt:{branchId:'main',partyId:pid,amount:'1000',method:1,businessDate:'2026-12-08',autoAllocate:false,allocations:dues.map((e:Row)=>({entryId:e.id,amount:'500',expectedRemaining:e.remaining}))}};
+}
+test('split receipt posts one payment, distinct source allocations, mirror data and reversible balance',async()=>{
+ const f=await allocationFixture(),key=randomUUID();
+ const paid=await f.post('/payments',f.receipt,key);
+ const again=await f.post('/payments',f.receipt,key);assert.equal(again.id,paid.id);
+ assert.equal(paid.amount,'1000.00');assert.equal(paid.allocations.length,2);
+ let dues=(await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items;
+ assert.deepEqual(dues.map((e:Row)=>e.remaining),['500.00','500.00']);
+ const account=(await f.get('/lenden/accounts')).items[0];assert.equal(account.netBalance,'1000.00');
+ const snap=await snapshot(f.actor.shopId);assert.equal(snap.collections.payments.length,1);
+ assert.equal(snap.collections.ledger.filter((e:Row)=>e.sourceId===paid.id).length,2);
+ assert.deepEqual(snap.collections.payments[0].allocations,paid.allocations);
+ const report=await read(f.actor,u=>exportRows(u,'/lenden/accounts',{branchId:'main'}));
+ assert(report.length>0);
+ await f.post(`/payments/${paid.id}/reverse`,{reason:'Wrong receipt'});
+ dues=(await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items;
+ assert.deepEqual(dues.map((e:Row)=>e.remaining),['1000.00','1000.00']);
+});
+test('stale and foreign allocations fail atomically with no payment or balance changes',async()=>{
+ const f=await allocationFixture(),other=await customer(f,{name:'Other',phone:'9876500009'});
+ for(const body of [
+   {...f.receipt,partyId:other},
+   {...f.receipt,amount:'999'},
+   {...f.receipt,allocations:[{entryId:f.dues[0].id,amount:'1000',expectedRemaining:'999'}]},
+   {...f.receipt,allocations:[{entryId:f.dues[0].id,amount:'500'},{entryId:f.dues[0].id,amount:'500'}]},
+ ]) await assert.rejects(()=>f.post('/payments',body));
+ assert.equal((await db().collection(`shops/${f.actor.shopId}/payments`).get()).size,0);
+ assert.equal((await f.get('/lenden/accounts')).items[0].netBalance,'2000.00');
+});
+test('concurrent splits with stale balance snapshots cannot overcollect selected dues',async()=>{
+ const f=await allocationFixture();
+ const body={...f.receipt,amount:'1500',allocations:f.dues.map((e:Row)=>({entryId:e.id,amount:'750',expectedRemaining:e.remaining}))};
+ const results=await Promise.allSettled([f.post('/payments',body),f.post('/payments',body)]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ assert.equal((await f.get('/lenden/accounts')).items[0].netBalance,'500.00');
+ assert.equal((await db().collection(`shops/${f.actor.shopId}/payments`).get()).size,1);
+});
+test('alternate LenDen receipt route honors selected dues including a backdated collection',async()=>{
+ const f=await allocationFixture();
+ await f.post('/lenden/entries',{...f.receipt,customerId:f.pid,direction:'In',businessDate:'2023-01-01'});
+ const dues=(await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items;
+ assert.deepEqual(dues.map((e:Row)=>e.remaining),['500.00','500.00']);
+ assert.equal((await f.get('/lenden/accounts')).items[0].netBalance,'1000.00');
+});
+
+test('allocating a receipt to an invoice settles that invoice and keeps older register dues intact',async()=>{
+ const f=await allocationFixture(),item=await quick(f),bill=await sell(f,f.pid,item.product.id);
+ const entries=(await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items;
+ const due=entries.find((e:Row)=>e.sourceId===bill.id);assert(due);
+ await f.post('/payments',{...f.receipt,amount:'118',allocations:[{entryId:due.id,amount:'118',expectedRemaining:due.remaining}]});
+ assert.equal((await f.get(`/sales/${bill.id}`)).outstanding,'0.00');
+ assert.deepEqual((await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items.map((e:Row)=>e.remaining),['1000.00','1000.00']);
+});
+
+async function correctionBody(f:Awaited<ReturnType<typeof allocationFixture>>,entryId:string,extra:Row={}) {
+ const detail=await f.get(`/lenden/entries/${entryId}/corrections`);
+ return {businessDate:'2023-12-31',amount:'1200',note:'Correct register description',reason:'Original register date and amount were entered incorrectly',expectedRevision:detail.entry.revision,expectedAccountRevision:detail.accountRevision,...extra};
+}
+test('owner corrects original due date, amount and note with retained snapshots, idempotency and aligned balances',async()=>{
+ const f=await allocationFixture(),entry=f.dues[0],path=`/lenden/entries/${entry.id}/corrections`,body=await correctionBody(f,entry.id),key=randomUUID();
+ const changed=await f.post(path,body,key);assert.equal((await f.post(path,body,key)).correctionId,changed.correctionId);
+ const detail=await f.get(path);assert.equal(detail.entry.businessDate,'2023-12-31');assert.equal(detail.entry.debit,'1200.00');assert.equal(detail.accountBalance,'2200.00');
+ assert.equal(detail.history.length,1);assert.equal(detail.history[0].before.businessDate,'2024-01-01');assert.equal(detail.history[0].before.debit,'1000.00');assert.equal(detail.history[0].reason,body.reason);assert.equal(detail.history[0].actorId,f.actor.id);
+ const origin=(await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items[0];assert.equal(origin.businessDate,'2023-12-31');assert.equal(origin.remaining,'1200.00');
+ const exported=await read(f.actor,u=>exportRows(u,'/lenden/accounts',{branchId:'main',originalFrom:'2023-01-01',originalTo:'2023-12-31'}));assert.equal(exported[0].netBalance,'1200.00');
+ const snap=await snapshot(f.actor.shopId);assert.equal(snap.collections.corrections.length,1);assert.equal(snap.collections.corrections[0].before.debit,'1000.00');
+ await assert.rejects(()=>f.post(path,body),/changed/);
+});
+test('owner correction rejects missing reasons, already-applied underpayment and stale concurrent receipts',async()=>{
+ const f=await allocationFixture(),id=f.dues[0].id,path=`/lenden/entries/${id}/corrections`,stale=await correctionBody(f,id);
+ await assert.rejects(()=>f.post(path,{...stale,reason:''}),/required text/);
+ await f.post('/payments',{...f.receipt,amount:'500',allocations:[{entryId:id,amount:'500',expectedRemaining:'1000'}]});
+ await assert.rejects(()=>f.post(path,stale),/changed/);
+ const current=await correctionBody(f,id,{amount:'499'});await assert.rejects(()=>f.post(path,current),/lower than payments/);
+ await f.post(path,{...current,amount:'800'});
+ assert.equal((await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items.find((e:Row)=>e.id===id).remaining,'300.00');
+ const paid=(await f.get('/payments')).items[0];assert.equal(paid.amount,'500.00');assert.equal(paid.allocations[0].amount,'500.00');
+});
+test('correcting cash given aligns the payment record and preserves its original payment snapshot',async()=>{
+ const f=await allocationFixture();
+ const given=await f.post('/lenden/entries',{customerId:f.pid,branchId:'main',direction:'Out',amount:'300',method:1,businessDate:'2026-01-01',note:'Cash given'});
+ await f.post(`/lenden/entries/${given.id}/corrections`,await correctionBody(f,given.id,{amount:'400'}));
+ const p=(await f.get('/payments')).items.find((e:Row)=>e.refund===true);assert.equal(p.amount,'400.00');assert.equal(p.businessDate,'2023-12-31');
+ const detail=await f.get(`/lenden/entries/${given.id}/corrections`);assert.equal(detail.history[0].paymentBefore.amount,'300.00');
+});
+test('staff and another shop cannot correct a due; posted invoice entries are protected',async()=>{
+ const f=await allocationFixture(),path=`/lenden/entries/${f.dues[0].id}/corrections`,body=await correctionBody(f,f.dues[0].id);
+ const uid=randomUUID(),member={id:uid,displayName:'Staff',email:`${uid}@test.example`,isOwner:false,isActive:true,branchIds:['main'],permissions:['ledger.adjust','payments.create','lenden.collect','customers.credit.view']};
+ await db().doc(`shops/${f.actor.shopId}/members/${uid}`).set(member);
+ const staff={...member,shopId:f.actor.shopId};
+ await assert.rejects(()=>command(staff,randomUUID(),path,body,u=>postRoute(u,path,body)),/Only the owner/);
+ await assert.rejects(()=>read(staff,u=>getRoute(u,path,{})),/Only the owner/);
+ const other=await fixture();await assert.rejects(()=>other.post(path,body),/not found/);
+ const item=await quick(f),bill=await sell(f,f.pid,item.product.id);
+ const invoice=(await f.get(`/customers/${f.pid}/open-dues`,{branchId:'main'})).items.find((e:Row)=>e.sourceId===bill.id);
+ await assert.rejects(()=>f.get(`/lenden/entries/${invoice.id}/corrections`),/Posted invoices/);
+});
+
+test('correcting an imported due retains historical receipts and source evidence while updating displayed original amount',async()=>{
+ const f=await allocationFixture(),entryId=f.dues[0].id;
+ await db().doc(`shops/${f.actor.shopId}/ledger/${entryId}`).update({sourceOriginalAmount:'1500.00',sourceReceivedAmount:'500.00',sourceReference:'REGISTER-1',sourceTransactions:[{date:'2023-01-01',action:'Receive',amount:'500'}]});
+ await f.post(`/lenden/entries/${entryId}/corrections`,await correctionBody(f,entryId,{amount:'1200'}));
+ const detail=await f.get(`/lenden/entries/${entryId}/corrections`);
+ assert.equal(detail.entry.sourceOriginalAmount,'1700.00');assert.equal(detail.entry.sourceReceivedAmount,'500.00');
+ assert.equal(detail.history[0].before.sourceOriginalAmount,'1500.00');assert.equal(detail.history[0].before.sourceTransactions[0].amount,'500');
+ const rows=collectionRows((await f.get('/lenden/accounts')).items);
+ assert.equal(rows.find((r:Row)=>r.originalDate==='2023-12-31')?.originalAmount,'1700.00');
+});
+
+async function staffHttpFixture() {
+ const f=await fixture();
+ await getAuth().createUser({uid:f.actor.id,email:f.actor.email,emailVerified:true});
+ const authHost=`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1`;
+ const custom=await getAuth().createCustomToken(f.actor.id);
+ const ownerToken=((await (await fetch(`${authHost}/accounts:signInWithCustomToken?key=fake`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})})).json()) as Row).idToken;
+ const server=app.listen(0),base=`http://127.0.0.1:${(server.address() as any).port}/api/v1`;
+ const request=(path:string,body?:Row,token:string|undefined=ownerToken)=>fetch(`${base}${path}`,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(body?{'Idempotency-Key':body.requestKey??randomUUID()}:{}),...(token?{Authorization:`Bearer ${token}`}:{})},...(body?{body:JSON.stringify(body)}:{})});
+ const signIn=async(email:string,password:string)=>{
+   const response=await fetch(`${authHost}/accounts:signInWithPassword?key=fake`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,returnSecureToken:true})});return {status:response.status,...await response.json() as Row};
+ };
+ return {...f,request,signIn,close:()=>new Promise<void>(resolve=>server.close(()=>resolve()))};
+}
+test('staff mobile/password sign-in, verification, forced change and owner reset work without storing credentials',async()=>{
+ const f=await staffHttpFixture();
+ const email=`staff-login-${randomUUID()}@example.test`,phone='+918777777701',initial='Temporary-Password-123',chosen='Private-Password-456',reset='Owner-Temporary-789';
+ try {
+  let r=await f.request('/staff/create',{requestKey:randomUUID(),login:email,phone,password:initial,displayName:'Rahul',permissions:['customers.view','payments.create','sales.create'],branchIds:['main']});assert.equal(r.status,200,await r.clone().text());const uid=((await r.json()) as Row).id;
+  r=await f.request('/auth/staff-phone-login',{phone,password:'Wrong-Password-123',apiKey:'fake'},'');assert.equal(r.status,401);assert(!JSON.stringify(await r.json()).includes(email));
+  r=await f.request('/auth/staff-phone-login',{phone:'8777777701',password:initial,apiKey:'fake'},'');assert.equal(r.status,200);assert.equal(((await r.json()) as Row).email,email);
+  let auth=await f.signIn(email,initial);assert.equal((await f.request('/me',undefined,auth.idToken)).status,403);
+  await getAuth().updateUser(uid,{emailVerified:true});auth=await f.signIn(email,initial);
+  r=await f.request('/me',undefined,auth.idToken);assert.equal(((await r.json()) as Row).requiresPasswordChange,true);
+  assert.equal((await f.request('/customers',undefined,auth.idToken)).status,428);
+  assert.equal((await f.request('/payments',{partyId:'fake',amount:'10'},auth.idToken)).status,428);
+  r=await f.request('/auth/staff-change-password',{currentPassword:initial,newPassword:chosen,apiKey:'fake'},auth.idToken);assert.equal(r.status,200,await r.clone().text());
+  auth=await f.signIn(email,chosen);assert.equal(auth.status,200);assert.equal(((await (await f.request('/me',undefined,auth.idToken)).json()) as Row).requiresPasswordChange,false);
+  assert.equal((await f.request('/customers',undefined,auth.idToken)).status,200);
+  assert.notEqual((await f.signIn(email,initial)).status,200);
+  const key=randomUUID();r=await f.request(`/users/${uid}/password`,{password:reset,requestKey:key});assert.equal(r.status,200,await r.clone().text());
+  assert([401,428].includes((await f.request('/customers',undefined,auth.idToken)).status));
+  r=await f.request(`/users/${uid}/password`,{password:reset,requestKey:key});assert.equal(r.status,200);
+  auth=await f.signIn(email,reset);assert.equal(auth.status,200);assert.equal(((await (await f.request('/me',undefined,auth.idToken)).json()) as Row).requiresPasswordChange,true);
+  r=await f.request('/auth/staff-change-password',{currentPassword:reset,newPassword:chosen,apiKey:'fake'},auth.idToken);assert.equal(r.status,200);
+  // A replay after the staff member changed their password never resets it again.
+  assert.equal((await f.request(`/users/${uid}/password`,{password:reset,requestKey:key})).status,200);assert.equal((await f.signIn(email,chosen)).status,200);
+  const snap=await snapshot(f.actor.shopId),journal=JSON.stringify(snap.collections);for(const secret of [initial,chosen,reset])assert(!journal.includes(secret));
+  const operations=await db().collection(`shops/${f.actor.shopId}/credentialOperations`).get();for(const secret of [initial,chosen,reset])assert(!JSON.stringify(operations.docs.map(d=>d.data())).includes(secret));
+ }finally{await f.close();}
+});
+test('staff phone conflicts, access updates, disabled accounts and cross-shop password reset stay isolated',async()=>{
+ const f=await staffHttpFixture();
+ try {
+  const body={requestKey:randomUUID(),login:`staff-phone-${randomUUID()}@example.test`,phone:'+918777777702',password:'Temporary-Password-123',displayName:'Staff',permissions:['inventory.view'],branchIds:['main']};
+  let r=await f.request('/staff/create',body);assert.equal(r.status,200);const uid=((await r.json()) as Row).id;
+  const duplicate={...body,requestKey:randomUUID(),login:`duplicate-${randomUUID()}@example.test`};r=await f.request('/staff/create',duplicate);assert.equal(r.status,409);await assert.rejects(()=>getAuth().getUserByEmail(duplicate.login));
+  const other=await staffHttpFixture();try{assert([403,404].includes((await other.request(`/users/${uid}/password`,{password:'Denied-Password-123',requestKey:randomUUID()})).status));}finally{await other.close();}
+  const access={permissions:['inventory.view'],branchIds:['main'],isActive:true,phone:'+918777777703'};
+  r=await f.request(`/users/${uid}/access`,access);assert.equal(r.status,200,await r.clone().text());
+  assert.equal((await f.request('/auth/staff-phone-login',{phone:body.phone,password:body.password,apiKey:'fake'},'')).status,401);
+  assert.equal((await f.request('/auth/staff-phone-login',{phone:access.phone,password:body.password,apiKey:'fake'},'')).status,200);
+  await f.request(`/users/${uid}/access`,{...access,isActive:false});
+  assert.equal((await f.request('/auth/staff-phone-login',{phone:access.phone,password:body.password,apiKey:'fake'},'')).status,401);
+ }finally{await f.close();}
+});
+
+test('a temporary-password account cannot bypass setup using direct Firestore status/member reads',async()=>{
+ const f=await fixture(),uid=`staff-rules-${randomUUID()}`;
+ await db().doc(`shops/${f.actor.shopId}/members/${uid}`).set({isActive:true,isOwner:false,requiresPasswordChange:true});
+ await db().doc(`shops/${f.actor.shopId}/publicStatus/sync`).set({state:'ready'});
+ const client=rules.authenticatedContext(uid,{email_verified:true}).firestore();
+ await assertFails(getDoc(doc(client,`shops/${f.actor.shopId}/publicStatus/sync`)));
+ await assertFails(getDoc(doc(client,`shops/${f.actor.shopId}/members/${uid}`)));
+ await db().doc(`shops/${f.actor.shopId}/members/${uid}`).update({requiresPasswordChange:false});
+ await assertSucceeds(getDoc(doc(client,`shops/${f.actor.shopId}/publicStatus/sync`)));
+});
+
+test('staff can append new LenDen and invoice debt but cannot mutate existing accounts despite legacy permissions',async()=>{
+ const f=await fixture(),pid=await customer(f),staff=await billingStaff(f,['lenden.create','lenden.collect','ledger.adjust','payments.reverse','sales.return']);
+ await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'1000',method:1,businessDate:'2024-01-01',note:'Original due'});
+ const original=(await f.get(`/customers/${pid}/ledger`)).items[0];
+ await staff.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'200',method:1,businessDate:'2026-12-09',note:'New staff advance'});
+ assert.equal((await f.get(`/customers/${pid}`)).balance,'1200.00');
+ const allEntries=(await f.get(`/customers/${pid}/ledger`)).items;assert.equal(allEntries.find((e:Row)=>e.id===original.id).note,'Original due');
+ const note=await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Note',note:'Owner conversation'});
+ const requests:[string,Row][]=[
+  ['/payments',{branchId:'main',partyId:pid,amount:'10',method:1,businessDate:'2026-12-09'}],
+  ['/payments',{branchId:'main',partyId:pid,amount:'10',method:1,businessDate:'2026-12-09',refund:true}],
+  ['/lenden/entries',{branchId:'main',customerId:pid,amount:'10',method:1,businessDate:'2026-12-09',direction:'In'}],
+  [`/lenden/entries/${original.id}/note`,{note:'Attempted replacement',reason:'Staff reason',expectedRevision:original.revision}],
+  [`/lenden/followups/${note.id}`,{note:'Attempted replacement',reason:'Staff reason',expectedRevision:1}],
+  [`/customers/${pid}/safety`,{status:'Blocked',reason:'Staff reason'}],
+  [`/customers/${pid}`,{name:'Changed',phone:'9876500001',stateCode:'23',notes:'Changed old note'}],
+  ['/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'10',businessDate:'2026-12-09'}],
+ ];
+ for(const [path,body] of requests)await assert.rejects(()=>staff.post(path,body),/owner|role/);
+ const payments=(await db().collection(`shops/${f.actor.shopId}/payments`).get()).docs;
+ await assert.rejects(()=>staff.post(`/payments/${payments[0].id}/reverse`,{reason:'Staff attempt'}),/owner|role/);
+ assert.equal((await f.get(`/customers/${pid}`)).balance,'1200.00');
+ assert.equal((await f.get(`/customers/${pid}/ledger`)).items.length,2);
+});
+test('owner can update an existing follow-up or entry note with reason, history and stale-edit protection',async()=>{
+ const f=await fixture(),pid=await customer(f);
+ await f.post('/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'1000',businessDate:'2024-01-01',note:'Old entry wording'});
+ const entry=(await f.get(`/customers/${pid}/ledger`)).items[0];
+ await f.post(`/lenden/entries/${entry.id}/note`,{note:'Corrected entry wording',reason:'Fix register transcription',expectedRevision:entry.revision});
+ let current=(await f.get(`/customers/${pid}/ledger`)).items[0];assert.equal(current.note,'Corrected entry wording');assert.equal(current.debit,'1000.00');assert.equal(current.businessDate,'2024-01-01');
+ await assert.rejects(()=>f.post(`/lenden/entries/${entry.id}/note`,{note:'Stale text',reason:'Stale',expectedRevision:entry.revision}),/changed/);
+ await assert.rejects(()=>f.post(`/lenden/entries/${entry.id}/note`,{note:'No reason',reason:'',expectedRevision:current.revision}),/required text/);
+ const followup=await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Note',note:'Old conversation'});
+ const row=(await f.get(`/customers/${pid}/followups`)).items.find((n:Row)=>n.id===followup.id);
+ await f.post(`/lenden/followups/${row.id}`,{note:'Corrected conversation',reason:'Clarify what was agreed',expectedRevision:row.revision});
+ const account=(await f.get('/lenden/accounts')).items[0];assert.equal(account.latestNote,'Corrected conversation');assert.equal(account.netBalance,'1000.00');
+ const snap=await snapshot(f.actor.shopId),notes=snap.collections.corrections.filter((c:Row)=>c.kind==='LenDenNote');assert.equal(notes.length,2);assert.equal(notes.find((n:Row)=>n.entryId===entry.id).before.note,'Old entry wording');assert.equal(notes.find((n:Row)=>n.followupId===row.id).before.note,'Old conversation');
+ const other=await fixture();await assert.rejects(()=>other.post(`/lenden/entries/${entry.id}/note`,{note:'Other shop',reason:'Invalid',expectedRevision:current.revision}),/not found/);
+});
+test('owner invoice-ledger note edits preserve the posted invoice; staff cannot add later invoice notes or return an invoice',async()=>{
+ const f=await fixture(),pid=await customer(f),item=await quick(f),bill=await sell(f,pid,item.product.id,{note:'As issued note'});
+ const before=(await db().doc(`shops/${f.actor.shopId}/sales/${bill.id}`).get()).data();
+ const entry=(await f.get(`/customers/${pid}/ledger`)).items.find((e:Row)=>e.sourceId===bill.id);
+ await f.post(`/lenden/entries/${entry.id}/note`,{note:'Updated collection register note',reason:'Customer clarified collection details',expectedRevision:entry.revision});
+ assert.deepEqual((await db().doc(`shops/${f.actor.shopId}/sales/${bill.id}`).get()).data(),before);
+ const staff=await billingStaff(f,['sales.return']);
+ await assert.rejects(()=>staff.post(`/sales/${bill.id}/notes`,{note:'Later staff note'}),/owner/);
+ await assert.rejects(()=>staff.post(`/sales/${bill.id}/returns`,{reason:'Attempted balance change',items:[]}),/owner/);
+});
+
+test('owner can correct a legacy imported entry without a revision field and subsequent stale edits are rejected',async()=>{
+ const f=await fixture(),pid=await customer(f);
+ await f.post('/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'1000',businessDate:'2024-01-01',note:'Imported legacy note'});
+ const entry=(await f.get(`/customers/${pid}/ledger`)).items[0];
+ const account=(await db().collection(`shops/${f.actor.shopId}/accounts`).where('partyId','==',pid).get()).docs[0];
+ await db().doc(`shops/${f.actor.shopId}/ledger/${entry.id}`).update({revision:FieldValue.delete()});
+ await account.ref.update({revision:FieldValue.delete()});
+ const route=`/lenden/entries/${entry.id}/corrections`,detail=await f.get(route);assert.equal(detail.accountRevision,0);
+ await f.post(route,{expectedRevision:0,expectedAccountRevision:0,businessDate:'2023-12-31',amount:'1100',note:'Corrected legacy note',reason:'Checked the original register'});
+ assert.equal((await f.get(`/customers/${pid}`)).balance,'1100.00');
+ await assert.rejects(()=>f.post(`/lenden/entries/${entry.id}/note`,{expectedRevision:0,note:'Stale note',reason:'Old screen'}),/changed/);
+});
+
+
+test('explicit owner-enabled collector can receive; revocation is immediate; annotations do not grant financial edits',async()=>{
+ const f=await fixture(),pid=await customer(f),staff=await billingStaff(f,['lenden.collect','payments.reverse']);
+ await f.post('/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'1000',businessDate:'2024-01-01'});
+ await staff.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Promise',promiseDate:'2026-12-20',note:'Customer agreed to pay'});
+ assert.equal((await f.get(`/customers/${pid}`)).balance,'1000.00');
+ const body={branchId:'main',partyId:pid,amount:'100',method:1,businessDate:'2026-12-09'};
+ await assert.rejects(()=>staff.post('/payments',body),/owner|role/);
+ await db().doc(`profiles/${staff.actor.id}`).set({shopId:f.actor.shopId});
+ await staff.member.update({lendenCollectionEnabled:true});
+ const current=await context(staff.actor.id);
+ const paid=await command(current,randomUUID(),'/payments',body,u=>postRoute(u,'/payments',body));assert(paid.id);
+ assert.equal((await f.get(`/customers/${pid}`)).balance,'900.00');
+ await staff.member.update({lendenCollectionEnabled:false});
+ const revoked=await context(staff.actor.id);
+ await assert.rejects(()=>command(revoked,randomUUID(),'/payments',body,u=>postRoute(u,'/payments',body)),/owner|role/);
+ await assert.rejects(()=>command(current,randomUUID(),`/payments/${paid.id}/reverse`,{reason:'Staff correction'},u=>postRoute(u,`/payments/${paid.id}/reverse`,{reason:'Staff correction'})),/owner/);
+});
+test('team activity is owner-only, filtered by person, and captures actual before/after changes without secrets',async()=>{
+ const f=await fixture(),pid=await customer(f),staff=await billingStaff(f);
+ await f.post('/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'1000',businessDate:'2024-01-01',note:'Original note'});
+ const e=(await f.get(`/customers/${pid}/ledger`)).items[0];
+ await f.post(`/lenden/entries/${e.id}/note`,{expectedRevision:e.revision,note:'Updated note',reason:'Owner verified'});
+ const people=await f.get('/staff-activity');assert.equal(people.items[0].role,'Owner');assert(people.items.some((m:Row)=>m.id===staff.actor.id));
+ const events=await f.get('/audit-logs',{actorId:f.actor.id,branchId:'main'});
+ const change=events.items.flatMap((e:Row)=>e.changes??[]).find((r:Row)=>r.recordId===e.id&&r.changes.some((c:Row)=>c.before==='Original note'&&c.after==='Updated note'));
+ assert(change);assert.equal(change.collection,'ledger');
+ const alerts=(await f.get('/owner-alerts')).items;assert(alerts.some((a:Row)=>a.title==='LenDen note corrected'&&a.target==='customer'&&a.sourceId===pid&&a.before.note==='Original note'));
+ await assert.rejects(()=>read(staff.actor,u=>getRoute(u,'/staff-activity',{})),/owner/);
+ await assert.rejects(()=>read(staff.actor,u=>getRoute(u,'/audit-logs',{actorId:f.actor.id})),/owner/);
+ const other=await fixture();assert.equal((await other.get('/audit-logs',{actorId:f.actor.id})).totalItems,0);
+});
+
+
+test('new branded-origin workbook fallback does not reserve or lock a pending setup',async()=>{
+ const f=await fixture();const {prepareWorkbook}=await import('../../src/workbook-connection.js');
+ await db().doc('platform/workbooks').set({googleWebClientId:'123-abc.apps.googleusercontent.com',googleAllowedOrigins:['https://smartplaza-12656.web.app']});
+ const requestId=randomUUID();
+ const fallback=await prepareWorkbook(f.actor,f.actor.login,{requestId,requestOrigin:'https://invora-shop.web.app'});
+ assert.equal(fallback.pendingGoogleOrigin,true);assert.equal((await db().doc(`shops/${f.actor.shopId}/integrations/workbookSetup`).get()).exists,false);
+ const ready=await prepareWorkbook(f.actor,f.actor.login,{requestId,requestOrigin:'https://smartplaza-12656.web.app'});
+ assert.equal(ready.configured,true);
+});
+
+
+test('staff and owner can add a date-only promise without changing balances or earlier notes',async()=>{
+ const f=await fixture(),pid=await customer(f),staff=await billingStaff(f);
+ await f.post('/lenden/existing-dues',{branchId:'main',customerId:pid,amount:'1000',businessDate:'2024-01-01'});
+ await f.post('/lenden/followups',{branchId:'main',customerId:pid,kind:'Note',note:'Keep this earlier note'});
+ const promise={branchId:'main',customerId:pid,kind:'Promise',promiseDate:'2026-12-20'};
+ await staff.post('/lenden/followups',promise);
+ await f.post('/lenden/followups',{...promise,promiseDate:'2026-12-21',note:'   '});
+ const account=(await f.get('/lenden/accounts')).items.find((r:Row)=>r.id===pid);
+ assert.equal(account.netBalance,'1000.00');assert.equal(account.latestNote,'Keep this earlier note');assert.equal(account.nextDueOrPromise,'2026-12-21');
+ const notes=(await f.get(`/customers/${pid}/followups`)).items;assert.equal(notes.filter((n:Row)=>n.kind==='Promise'&&n.note==='').length,2);
+ await assert.rejects(()=>staff.post('/lenden/followups',{...promise,promiseDate:''}),/date/);
+ await assert.rejects(()=>staff.post('/lenden/followups',{...promise,kind:'Note',note:''}),/required text/);
 });

@@ -26,6 +26,9 @@ class InventoryPage extends StatefulWidget {
   final String? initialProductId;
   final String initialStatus;
   final bool grouped;
+
+  /// Only the retained main Stock tab supplies its own page scaffold.
+  final bool embedded;
   final String initialStockKind;
   const InventoryPage({
     super.key,
@@ -35,6 +38,7 @@ class InventoryPage extends StatefulWidget {
     this.initialProductId,
     this.initialStatus = "",
     this.grouped = true,
+    this.embedded = false,
     this.initialStockKind = "",
   });
   @override
@@ -245,7 +249,12 @@ class _InventoryPageState extends State<InventoryPage> {
   }
 
   Future<void> filterStock() async {
-    await widget.w.catalog();
+    try {
+      await widget.w.catalog();
+    } catch (e) {
+      if (mounted) toast(context, failureMessage(e));
+      return;
+    }
     if (!mounted) return;
     var c = category, b = brand, t = status, m = mode;
     await showModalBottomSheet<void>(
@@ -389,7 +398,9 @@ class _InventoryPageState extends State<InventoryPage> {
   Widget build(BuildContext context) {
     final w = widget.w;
     final body = PagedRecords(
-      key: ValueKey('$mode-$refresh'),
+      key: ValueKey(w.branchId),
+      refreshToken: refresh,
+      searchValue: search,
       workspace: w,
       path: mode == 'Products'
           ? '/products'
@@ -625,11 +636,7 @@ class _InventoryPageState extends State<InventoryPage> {
               onTap: selecting ? null : () => select(r),
             ),
     );
-    return widget.choosing ||
-            widget.productsOnly ||
-            !widget.grouped ||
-            widget.initialProductId != null ||
-            widget.initialStatus.isNotEmpty
+    return !widget.embedded
         ? Screen(
             title: widget.productsOnly
                 ? 'Find a model'

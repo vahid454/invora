@@ -98,6 +98,8 @@ void main() {
         api.calls.lastWhere((c) => c.path == '/lenden/summary').query['search'],
         'Phone down payment',
       );
+      await t.tap(find.text('Filters & tools'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Reset all filters'));
       await t.pumpAndSettle();
       expect(t.widget<TextField>(input).controller!.text, '');

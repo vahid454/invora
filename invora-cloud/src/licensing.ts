@@ -89,7 +89,7 @@ export function verifySignature(
   );
 }
 const project = () => process.env.GCLOUD_PROJECT ?? "smartplaza-12656";
-const publicBase = () => `https://${project()}.web.app/api/v1/licensing`;
+const publicBase = () => `https://invora-shop.web.app/api/v1/licensing`;
 const cache = new Map<string, { value: string; expires: number }>();
 async function secret(name: string) {
   if (process.env.FUNCTIONS_EMULATOR === "true" && process.env[name])
@@ -496,7 +496,7 @@ function page(res: Response, title: string, content: string) {
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy":
-        "default-src 'none'; style-src 'unsafe-inline'; script-src https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; form-action https://api.razorpay.com https://smartplaza-12656.web.app; img-src https: data:; connect-src https://api.razorpay.com https://checkout.razorpay.com; base-uri 'none'; frame-ancestors 'none'",
+        "default-src 'none'; style-src 'unsafe-inline'; script-src https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; form-action https://api.razorpay.com https://smartplaza-12656.web.app https://invora-shop.web.app; img-src https: data:; connect-src https://api.razorpay.com https://checkout.razorpay.com; base-uri 'none'; frame-ancestors 'none'",
     })
     .send(
       `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escaped(title)} · Invora</title><style>body{font:16px system-ui;background:#f4f7f5;color:#183a38;margin:0;padding:28px}main{max-width:480px;margin:8vh auto;background:white;padding:28px;border-radius:24px}h1{font-size:28px}button,a{display:inline-block;background:#187b70;color:white;border:0;border-radius:12px;padding:14px 20px;text-decoration:none;font:inherit}.muted{color:#617370}small{line-height:1.6}</style><main><strong>INVORA</strong><h1>${escaped(title)}</h1>${content}</main></html>`,
@@ -615,7 +615,7 @@ licensingRouter.post(
           : result.status === "Refunded"
             ? "Payment refunded"
             : "License activated",
-        `<p>${result.mode === "test" ? "Test payments do not activate live shop access." : "Return to Invora and refresh your license status."}</p><a href="https://${project()}.web.app/">Open Invora</a>`,
+        `<p>${result.mode === "test" ? "Test payments do not activate live shop access." : "Return to Invora and refresh your license status."}</p><a href="https://invora-shop.web.app/">Open Invora</a>`,
       );
     } catch (e) {
       failure(res, e);

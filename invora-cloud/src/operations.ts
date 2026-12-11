@@ -15,6 +15,7 @@ import {
 } from "./core.js";
 import { UnitOfWork } from "./store.js";
 import { saleQuote, nextNumber, postRoute } from "./retail.js";
+import {customerDealingsAllowed} from './customer-status.js';
 const scoped = (u: UnitOfWork, rows: Row[], q: Row = {}) =>
   rows.filter(
     (r) =>
@@ -120,6 +121,11 @@ export async function operationsGet(
     );
   }
   if (base === "approvals") {
+    if (recordId === 'status') {
+      owner(u);
+      const rows = scoped(u, await u.list('approvals'), q).filter(r => r.status === 'Pending');
+      return {pending: rows.length, collectionAttempts: rows.filter(r => r.kind === 'CollectionAttempt').length, latestAtUtc: rows.map(r => r.createdAtUtc).sort().at(-1) ?? ''};
+    }
     if (u.actor.isOwner) u.allow("users.manage");
     else
       check(
@@ -157,7 +163,7 @@ export async function operationsPost(
         branchId = u.branch(b.branchId);
       check(customer.type === "Customer", "Choose a customer.");
       check(
-        !customer.safetyStatus || customer.safetyStatus === "Clear",
+        customerDealingsAllowed(customer),
         "New dealings are blocked for this flagged customer.",
         403,
       );
@@ -571,6 +577,11 @@ export async function operationsPost(
       "This request has already been reviewed.",
       409,
     );
+    if (row.kind === 'CollectionAttempt') {
+      check(action === 'acknowledge', 'Collection attempts can only be acknowledged; collect personally from LenDen.');
+      u.put(`approvals/${row.id}`, {...row, status: 'Reviewed', reviewerId: u.actor.id, reviewedAtUtc: u.clock, reviewNote: text(b.note, 500)});
+      return {id: row.id, moneyPosted: false};
+    }
     check(["approve", "reject"].includes(action), "Choose approve or reject.");
     if (action === "approve") {
       check(row.expiresAtUtc >= u.clock, "This request has expired.");

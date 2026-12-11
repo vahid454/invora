@@ -1,3 +1,4 @@
+import {isDateField,presentationDate,presentationDatesInText} from "./date-presentation.js";
 import PDFDocument from "pdfkit";
 import { fileURLToPath } from "node:url";
 import { check, decimal, money, type Row } from "./core.js";
@@ -22,6 +23,7 @@ export async function pdf(
     align?: "left" | "right";
   }[],
   invoice?: Row,
+  options: { repeatHeaders?: boolean } = {},
 ): Promise<Buffer> {
   if (invoice) return invoiceDocument(title, shop, invoice);
   return new Promise((resolve, reject) => {
@@ -57,10 +59,10 @@ export async function pdf(
         .fontSize(8)
         .fillColor("#46536B")
         .text(
-          `Generated ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`,
+          `Generated ${presentationDate(new Date().toISOString())}`,
         );
       if (shop.reportContext)
-        doc.font("Body").fontSize(8).text(shop.reportContext, { width: 527 });
+        doc.font("Body").fontSize(8).text(presentationDatesInText(shop.reportContext), { width: 527 });
       doc.moveDown();
     };
     header();
@@ -99,11 +101,13 @@ export async function pdf(
         .heightOfString(v || " ", { width: columns[i].width - 10 });
     const newPage = () => {
       doc.addPage();
-      header();
-      tableHeader();
+      if (options.repeatHeaders !== false) {
+        header();
+        tableHeader();
+      }
     };
     for (const row of rows) {
-      let values = columns.map((c) => String(row[c.key] ?? "—"));
+      let values = columns.map((c) => isDateField(c.key) ? presentationDate(row[c.key] ?? "—") : String(row[c.key] ?? "—"));
       // Split unusually long notes into continuation rows instead of allowing
       // PDFKit to create unheaded pages or print through a numeric column.
       while (values.some((v) => v.length)) {
@@ -218,8 +222,8 @@ export function collectionRows(rows: Row[], q: Row = {}): Row[] {
         o.sourceReference ?? o.sourceId ?? o.kind,
         o.note,
         r.latestNote ? `Note: ${r.latestNote}` : "",
-        r.promiseDate ? `Promise: ${r.promiseDate}` : "",
-        r.nextContactDate ? `Next contact: ${r.nextContactDate}` : "",
+        r.promiseDate ? `Promise: ${presentationDate(r.promiseDate)}` : "",
+        r.nextContactDate ? `Next contact: ${presentationDate(r.nextContactDate)}` : "",
         r.lastOutcome ? `Last outcome: ${r.lastOutcome}` : "",
         r.filteredSources
           ? `Full customer balance INR ${r.accountNetBalance}`

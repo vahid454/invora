@@ -1,3 +1,8 @@
+import 'lenden_notes.dart';
+import 'ledger_correction.dart';
+import '../presentation/payment_allocation_picker.dart';
+import '../presentation/customer_phone.dart';
+
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'dart:async';
@@ -11,6 +16,8 @@ import '../domain/records.dart';
 import '../presentation/design.dart';
 import '../presentation/async_views.dart';
 import '../presentation/documents.dart';
+import '../presentation/compact_ledger_card.dart';
+import 'cloud_account.dart' show SyncStatusPage;
 import '../../inovra/domain/shop_models.dart' show newCommandId;
 import 'parties.dart';
 
@@ -32,14 +39,29 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
   final Map<String, Record> selected = {};
   Timer? searchTimer;
   bool pastingSearch = false;
+  late int seenRevision, seenRefresh;
+  late String seenBranch;
   @override
   void initState() {
     super.initState();
+    seenRevision = widget.w.revision;
+    seenRefresh = widget.w.refreshRevision;
+    seenBranch = widget.w.branchId;
     widget.w.addListener(workspaceUpdated);
   }
 
   void workspaceUpdated() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      if (seenRevision != widget.w.revision ||
+          seenRefresh != widget.w.refreshRevision ||
+          seenBranch != widget.w.branchId) {
+        selected.clear();
+      }
+      seenRevision = widget.w.revision;
+      seenRefresh = widget.w.refreshRevision;
+      seenBranch = widget.w.branchId;
+    });
   }
 
   @override
@@ -165,7 +187,8 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
   Widget build(BuildContext context) {
     final w = widget.w;
     return PagedRecords(
-      key: ValueKey('${w.branchId}-$refresh'),
+      key: ValueKey(w.branchId),
+      refreshToken: refresh,
       workspace: w,
       path: '/lenden/accounts',
       searchable: false,
@@ -181,7 +204,12 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
             searchTimer?.cancel();
             setState(() => selected.clear());
             searchTimer = Timer(const Duration(milliseconds: 300), () {
-              if (mounted) setState(() => search = v.trim());
+              if (mounted) {
+                setState(() {
+                  search = v.trim();
+                  selected.clear();
+                });
+              }
             });
           },
           onSubmitted: (v) {
@@ -226,36 +254,9 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
           ],
         ),
         const SizedBox(height: 4),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            OutlinedButton.icon(
-              onPressed: dates,
-              icon: const Icon(Icons.date_range_outlined, size: 18),
-              label: Text(
-                from == null
-                    ? 'Original date · Any date'
-                    : '${displayDate(from!)} – ${displayDate(to!)}',
-              ),
-            ),
-            if (from != null)
-              TextButton(
-                onPressed: () => setState(() {
-                  from = null;
-                  to = null;
-                  selected.clear();
-                }),
-                child: const Text('Clear dates'),
-              ),
-            TextButton(
-              onPressed: resetFilters,
-              child: const Text('Reset all filters'),
-            ),
-          ],
-        ),
         ResourceView(
-          key: ValueKey('$filters-$refresh-${w.revision}-${w.refreshRevision}'),
+          key: ValueKey(w.branchId),
+          refreshToken: '$filters-$refresh-${w.revision}-${w.refreshRevision}',
           load: () => w.api.get('/lenden/summary', query: w.query(filters)),
           builder: (ctx, raw, reload) {
             final r = Record(jsonOf(raw));
@@ -303,31 +304,19 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
             ),
             onPressed: w.can('payments.create') ? () => money(true) : null,
             icon: const Icon(Icons.south_west_rounded, size: 18),
-            label: const Text('Receive'),
+            label: Text(w.canCollectCustomerDues ? 'Receive' : 'Request'),
           ),
           second: FilledButton.icon(
             style: FilledButton.styleFrom(
               backgroundColor: Pro.red,
               foregroundColor: Colors.white,
             ),
-            onPressed: w.can('ledger.adjust') ? () => money(false) : null,
+            onPressed: w.canCreateLenDen ? () => money(false) : null,
             icon: const Icon(Icons.north_east_rounded, size: 18),
             label: const Text('Give'),
           ),
         ),
         const SizedBox(height: 14),
-        if (selected.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: FilledButton.icon(
-              onPressed: () => navigate(
-                context,
-                ReminderQueuePage(w: w, people: selected.values.toList()),
-              ),
-              icon: const Icon(Icons.chat_outlined),
-              label: Text('Review reminders (${selected.length})'),
-            ),
-          ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -348,219 +337,372 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
               ),
           ],
         ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          key: ValueKey('collection-$collection'),
-          initialValue: collection,
-          isExpanded: true,
-          decoration: const InputDecoration(labelText: 'Collection focus'),
-          items: const [
-            DropdownMenuItem(
-              value: 'all',
-              child: Text('All matching accounts'),
+        if (!w.canCollectCustomerDues)
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: InfoBox(
+              'Existing collections are disabled for your role. Ask the owner; payments with a new invoice remain allowed.',
             ),
-            DropdownMenuItem(
-              value: 'overdue',
-              child: Text('Overdue promises · safe to contact'),
-            ),
-            DropdownMenuItem(
-              value: 'contact_due',
-              child: Text('Follow up today / earlier'),
-            ),
-            DropdownMenuItem(
-              value: 'no_promise',
-              child: Text('No payment date agreed'),
-            ),
-            DropdownMenuItem(
-              value: 'flagged',
-              child: Text('Flagged · internal review only'),
-            ),
-          ],
-          onChanged: (v) => setState(() {
-            collection = v!;
-            if (collection != 'all') filter = 'owed';
-            selected.clear();
-          }),
-        ),
+          ),
         const SizedBox(height: 12),
         ExpansionTile(
+          // A PageStorageKey here would also identify descendant text-field
+          // scroll positions, colliding with ExpansionTile's stored bool.
+          key: const ValueKey('ledger-filters-tools'),
           tilePadding: EdgeInsets.zero,
-          title: const Text('Filter & sort'),
+          leading: const Icon(Icons.tune_rounded, size: 20),
+          title: const Text('Filters & tools'),
+          subtitle:
+              from != null ||
+                  amountMin.isNotEmpty ||
+                  amountMax.isNotEmpty ||
+                  collection != 'all'
+              ? const Text(
+                  'Filters applied · exports follow these filters',
+                  style: TextStyle(fontSize: 12),
+                )
+              : null,
           children: [
-            const InfoBox(
-              'Dates and search select outstanding entries. Totals and exports follow those entries. Full customer balances remain available in the statement.',
-            ),
-            Pair(
-              compact: true,
-              first: DropdownButtonFormField<String>(
-                key: ValueKey('sort-$sort'),
-                initialValue: sort,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Sort'),
-                items:
-                    [
-                          ('originalDate', 'Original date'),
-                          ('name', 'Name A–Z'),
-                          ('amount', 'Highest amount'),
-                        ]
-                        .map(
-                          (v) => DropdownMenuItem(
-                            value: v.$1,
-                            child: Text(v.$2, overflow: TextOverflow.ellipsis),
-                          ),
-                        )
-                        .toList(),
-                onChanged: (v) => setState(() {
-                  sort = v!;
-                  direction = sort == 'amount' ? 'desc' : 'asc';
-                  selected.clear();
-                }),
-              ),
-              second: DropdownButtonFormField<String>(
-                key: ValueKey('order-$direction'),
-                initialValue: direction,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Order'),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'asc',
-                    child: Text('Ascending / oldest'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'desc',
-                    child: Text('Descending / newest'),
-                  ),
-                ],
-                onChanged: (v) => setState(() {
-                  direction = v!;
-                  selected.clear();
-                }),
-              ),
-            ),
-            const SizedBox(height: 8),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              title: const Text('Amount range'),
-              subtitle: amountMin.isEmpty && amountMax.isEmpty
-                  ? null
-                  : Text(
-                      '₹${amountMin.isEmpty ? '0' : amountMin} – ${amountMax.isEmpty ? 'any' : '₹$amountMax'}',
-                    ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
               children: [
-                Pair(
-                  first: TextField(
-                    controller: minimum,
-                    keyboardType: decimalKeyboard,
-                    decoration: const InputDecoration(
-                      labelText: 'Minimum amount · ₹',
-                    ),
-                  ),
-                  second: TextField(
-                    controller: maximum,
-                    keyboardType: decimalKeyboard,
-                    decoration: const InputDecoration(
-                      labelText: 'Maximum amount · ₹',
-                    ),
+                OutlinedButton.icon(
+                  onPressed: dates,
+                  icon: const Icon(Icons.date_range_outlined, size: 18),
+                  label: Text(
+                    from == null
+                        ? 'Original date · Any date'
+                        : '${displayDate(from!)} – ${displayDate(to!)}',
                   ),
                 ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 12,
+                if (from != null)
+                  TextButton(
+                    onPressed: () => setState(() {
+                      from = null;
+                      to = null;
+                      selected.clear();
+                    }),
+                    child: const Text('Clear dates'),
+                  ),
+                TextButton(
+                  onPressed: resetFilters,
+                  child: const Text('Reset all filters'),
+                ),
+              ],
+            ),
+            DropdownButtonFormField<String>(
+              key: ValueKey('collection-$collection'),
+              initialValue: collection,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Collection focus'),
+              items: const [
+                DropdownMenuItem(
+                  value: 'all',
+                  child: Text('All matching accounts'),
+                ),
+                DropdownMenuItem(
+                  value: 'overdue',
+                  child: Text('Overdue promises · safe to contact'),
+                ),
+                DropdownMenuItem(
+                  value: 'contact_due',
+                  child: Text('Follow up today / earlier'),
+                ),
+                DropdownMenuItem(
+                  value: 'no_promise',
+                  child: Text('No payment date agreed'),
+                ),
+                DropdownMenuItem(
+                  value: 'flagged',
+                  child: Text('Flagged · internal review only'),
+                ),
+              ],
+              onChanged: (v) => setState(() {
+                collection = v!;
+                if (collection != 'all') filter = 'owed';
+                selected.clear();
+              }),
+            ),
+            const SizedBox(height: 12),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Filter & sort'),
+              children: [
+                const InfoBox(
+                  'Dates and search select outstanding entries. Totals and exports follow those entries. Full customer balances remain available in the statement.',
+                ),
+                Pair(
+                  compact: true,
+                  first: DropdownButtonFormField<String>(
+                    key: ValueKey('sort-$sort'),
+                    initialValue: sort,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Sort'),
+                    items:
+                        [
+                              ('originalDate', 'Original date'),
+                              ('name', 'Name A–Z'),
+                              ('amount', 'Highest amount'),
+                            ]
+                            .map(
+                              (v) => DropdownMenuItem(
+                                value: v.$1,
+                                child: Text(
+                                  v.$2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                    onChanged: (v) => setState(() {
+                      sort = v!;
+                      direction = sort == 'amount' ? 'desc' : 'asc';
+                      selected.clear();
+                    }),
+                  ),
+                  second: DropdownButtonFormField<String>(
+                    key: ValueKey('order-$direction'),
+                    initialValue: direction,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Order'),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'asc',
+                        child: Text('Ascending / oldest'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'desc',
+                        child: Text('Descending / newest'),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() {
+                      direction = v!;
+                      selected.clear();
+                    }),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Amount range'),
+                  subtitle: amountMin.isEmpty && amountMax.isEmpty
+                      ? null
+                      : Text(
+                          '₹${amountMin.isEmpty ? '0' : amountMin} – ${amountMax.isEmpty ? 'any' : '₹$amountMax'}',
+                        ),
                   children: [
-                    OutlinedButton(
-                      onPressed: () {
-                        try {
-                          final low = minimum.text.trim(),
-                              high = maximum.text.trim();
-                          final l = low.isEmpty ? Money.zero : Money.parse(low);
-                          final h = high.isEmpty ? null : Money.parse(high);
-                          if (l.paise < 0 || (h != null && h.paise < l.paise)) {
-                            throw const FormatException(
-                              'Use nonnegative amounts; maximum must be at least minimum.',
-                            );
-                          }
-                          setState(() {
-                            amountMin = low;
-                            amountMax = high;
-                            selected.clear();
-                          });
-                        } catch (e) {
-                          toast(context, failureMessage(e));
-                        }
-                      },
-                      child: const Text('Apply amounts'),
+                    Pair(
+                      first: TextField(
+                        controller: minimum,
+                        keyboardType: decimalKeyboard,
+                        decoration: const InputDecoration(
+                          labelText: 'Minimum amount · ₹',
+                        ),
+                      ),
+                      second: TextField(
+                        controller: maximum,
+                        keyboardType: decimalKeyboard,
+                        decoration: const InputDecoration(
+                          labelText: 'Maximum amount · ₹',
+                        ),
+                      ),
                     ),
-                    TextButton(
-                      onPressed: () => setState(() {
-                        minimum.clear();
-                        maximum.clear();
-                        amountMin = '';
-                        amountMax = '';
-                        selected.clear();
-                      }),
-                      child: const Text('Clear amounts'),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 12,
+                      children: [
+                        OutlinedButton(
+                          onPressed: () {
+                            try {
+                              final low = minimum.text.trim(),
+                                  high = maximum.text.trim();
+                              final l = low.isEmpty
+                                  ? Money.zero
+                                  : Money.parse(low);
+                              final h = high.isEmpty ? null : Money.parse(high);
+                              if (l.paise < 0 ||
+                                  (h != null && h.paise < l.paise)) {
+                                throw const FormatException(
+                                  'Use nonnegative amounts; maximum must be at least minimum.',
+                                );
+                              }
+                              setState(() {
+                                amountMin = low;
+                                amountMax = high;
+                                selected.clear();
+                              });
+                            } catch (e) {
+                              toast(context, failureMessage(e));
+                            }
+                          },
+                          child: const Text('Apply amounts'),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            minimum.clear();
+                            maximum.clear();
+                            amountMin = '';
+                            amountMax = '';
+                            selected.clear();
+                          }),
+                          child: const Text('Clear amounts'),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ],
             ),
-          ],
-        ),
-        Wrap(
-          spacing: 4,
-          children: [
-            if (w.can('reports.export'))
-              PopupMenuButton<String>(
-                tooltip: 'Export register',
-                onSelected: (v) => document(
-                  context,
-                  w,
-                  v == 'pdf'
-                      ? '/lenden/accounts/call-sheet/pdf'
-                      : '/lenden/accounts/export',
-                  'Collection register',
-                  query: {...filters, 'search': searchInput.text.trim()},
-                  csv: v == 'csv',
-                ),
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'pdf', child: Text('A4 collection PDF')),
-                  PopupMenuItem(value: 'csv', child: Text('Register CSV')),
-                ],
-                child: const Padding(
-                  padding: EdgeInsets.all(14),
-                  child: Wrap(
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Icon(Icons.download_outlined, size: 18),
-                      SizedBox(width: 7),
-                      Text('Export register'),
+            Wrap(
+              spacing: 4,
+              children: [
+                if (w.can('reports.export'))
+                  PopupMenuButton<String>(
+                    tooltip: 'Export register',
+                    onSelected: (v) => document(
+                      context,
+                      w,
+                      v == 'pdf'
+                          ? '/lenden/accounts/call-sheet/pdf'
+                          : '/lenden/accounts/export',
+                      'Collection register',
+                      query: {...filters, 'search': searchInput.text.trim()},
+                      csv: v == 'csv',
+                    ),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'pdf',
+                        child: Text('A4 collection PDF'),
+                      ),
+                      PopupMenuItem(value: 'csv', child: Text('Register CSV')),
                     ],
+                    child: const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Icon(Icons.download_outlined, size: 18),
+                          SizedBox(width: 7),
+                          Text('Export register'),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            if (w.can('ledger.adjust'))
-              TextButton.icon(
-                onPressed: () async {
-                  await navigate(context, ExistingDuePage(w: w));
-                  if (mounted) setState(() => refresh++);
-                },
-                icon: const Icon(Icons.post_add_outlined, size: 18),
-                label: const Text('Old register'),
-              ),
-            if (w.can('ledger.adjust'))
-              TextButton.icon(
-                onPressed: () async {
-                  await navigate(context, RegisterImportPage(w: w));
-                  if (mounted) setState(() => refresh++);
-                },
-                icon: const Icon(Icons.upload_file_outlined, size: 18),
-                label: const Text('Import CSV'),
-              ),
+                if (w.can('settings.manage'))
+                  TextButton.icon(
+                    onPressed: () => navigate(context, SyncStatusPage(w: w)),
+                    icon: const Icon(Icons.cloud_done_outlined, size: 18),
+                    label: const Text('Data & recovery'),
+                  ),
+                if (w.user.owner && w.can('ledger.adjust'))
+                  TextButton.icon(
+                    onPressed: () async {
+                      await navigate(context, ExistingDuePage(w: w));
+                      if (mounted) setState(() => refresh++);
+                    },
+                    icon: const Icon(Icons.post_add_outlined, size: 18),
+                    label: const Text('Old register'),
+                  ),
+                if (w.user.owner && w.can('ledger.adjust'))
+                  TextButton.icon(
+                    onPressed: () async {
+                      await navigate(context, RegisterImportPage(w: w));
+                      if (mounted) setState(() => refresh++);
+                    },
+                    icon: const Icon(Icons.upload_file_outlined, size: 18),
+                    label: const Text('Import CSV'),
+                  ),
+              ],
+            ),
           ],
         ),
       ],
+      pageActions: (ctx, rows, ready) {
+        final enabled = ready && !(searchTimer?.isActive ?? false);
+        final eligible = rows.where(canQueueLedgerReminder).toList();
+        final count = eligible.where((r) => selected.containsKey(r.id)).length;
+        final bool? checked = count == 0
+            ? false
+            : count == eligible.length
+            ? true
+            : null;
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Checkbox(
+                    key: const ValueKey('ledger-select-page'),
+                    tristate: true,
+                    value: checked,
+                    semanticLabel: 'Select all eligible customers on this page',
+                    onChanged: !enabled || eligible.isEmpty
+                        ? null
+                        : (_) => setState(() {
+                            if (count == eligible.length) {
+                              for (final r in eligible) {
+                                selected.remove(r.id);
+                              }
+                            } else {
+                              for (final r in eligible) {
+                                selected[r.id] = r;
+                              }
+                            }
+                          }),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Select all on this page',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                        Text(
+                          '${eligible.length} eligible · ${selected.length} selected',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (selected.isNotEmpty)
+                    TextButton(
+                      onPressed: enabled
+                          ? () => setState(selected.clear)
+                          : null,
+                      child: const Text('Clear'),
+                    ),
+                ],
+              ),
+              if (selected.isNotEmpty)
+                FilledButton.icon(
+                  onPressed: enabled
+                      ? () => navigate(
+                          context,
+                          ReminderQueuePage(
+                            w: w,
+                            people: selected.values.toList(),
+                          ),
+                        )
+                      : null,
+                  icon: const Icon(Icons.chat_outlined, size: 18),
+                  label: Text('Review reminders (${selected.length})'),
+                ),
+              const Text(
+                'Reminders skip flagged accounts and accounts without dues or a usable phone.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        );
+      },
       row: (ctx, r, reload) {
-        final balance = r.money('netBalance');
         final person = Record({
           'id': r.id,
           'name': r.name,
@@ -569,180 +711,105 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
           'address': r.text('address'),
           'safetyStatus': r.text('safetyStatus'),
         });
-        final safe = r.text('safetyStatus', 'Clear') == 'Clear';
         return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.history_rounded,
-                      size: 15,
-                      color: Pro.muted,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'Original date · ${displayDate(r.text('firstOriginalDate', r.text('originalDate')))}',
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (r.text('latestNote').isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      'Note: ${r.text('latestNote')}',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        r.name,
-                        style: Theme.of(ctx).textTheme.titleLarge,
-                      ),
-                    ),
-                    if (safe && balance.isPositive)
-                      Checkbox(
-                        value: selected.containsKey(r.id),
-                        semanticLabel: 'Select ${r.name} for reminders',
-                        onChanged: (v) => setState(() {
-                          if (v == true) {
-                            selected[r.id] = person;
-                          } else {
-                            selected.remove(r.id);
-                          }
-                        }),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    r.text('phone'),
-                    r.text('alternatePhone'),
-                  ].where((s) => s.isNotEmpty).join(' / '),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  inr(balance.absolute),
-                  style: const TextStyle(
-                    color: Pro.ink,
-                    fontSize: 26,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                Text(
-                  balance.isNegative
-                      ? 'Dena hai · shop owes / holds credit'
-                      : 'Lena hai · customer pays shop',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                if (r.flag('filteredSources'))
-                  KeyValue(
-                    'Full customer balance',
-                    inr(r.money('accountNetBalance')),
-                  ),
-                if (r.records('origins').isNotEmpty)
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    title: Text(
-                      '${r.records('origins').length} matching outstanding entries',
-                    ),
-                    children: [
-                      for (final o in r.records('origins'))
-                        Panel(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Text(
-                                displayDate(o.text('businessDate')),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              KeyValue(
-                                'Original amount',
-                                inr(o.money('originalAmount')),
-                              ),
-                              KeyValue(
-                                'Remaining',
-                                inr(o.money('remaining')),
-                                strong: true,
-                              ),
-                              if (o.text('note').isNotEmpty)
-                                Text(o.text('note')),
-                            ],
+          padding: const EdgeInsets.only(bottom: 8),
+          child: CompactLedgerCard(
+            key: ValueKey('ledger-account-${r.id}'),
+            account: r,
+            selected: selected.containsKey(r.id),
+            onSelect: canQueueLedgerReminder(r)
+                ? (value) => setState(() {
+                    if (value) {
+                      selected[r.id] = r;
+                    } else {
+                      selected.remove(r.id);
+                    }
+                  })
+                : null,
+            onReceive: w.can('payments.create')
+                ? () => money(true, person)
+                : null,
+            requestOwnerCollection: !w.canCollectCustomerDues,
+            onCall:
+                ['', 'Clear'].contains(r.text('safetyStatus')) &&
+                    [r.text('phone'), r.text('alternatePhone')].any(
+                      (p) =>
+                          RegExp(r'^\+?\d{10,15}$')
+                              .hasMatch(p.replaceAll(RegExp(r'[ ()-]'), '')),
+                    ) &&
+                    w.can('customers.view')
+                ? () => callLedgerCustomer(ctx, w, person)
+                : null,
+
+            onGive: w.canCreateLenDen ? () => money(false, person) : null,
+            onStatement: () =>
+                navigate(ctx, LedgerTimeline(w: w, person: person)),
+            onEditEntry: w.user.owner
+                ? (entry) => navigate(
+                    ctx,
+                    ['OpeningDue', 'LenDenGiven'].contains(entry.text('kind'))
+                        ? LedgerCorrectionPage(w: w, entry: entry)
+                        : LenDenNoteEditor(
+                            w: w,
+                            record: entry,
+                            ledgerEntry: true,
                           ),
-                        ),
-                    ],
-                  ),
-                if (r.text('nextDueOrPromise').isNotEmpty)
-                  KeyValue(
-                    'Due / promise',
-                    displayDate(r.text('nextDueOrPromise')),
-                  ),
-                if (r.text('nextContactDate').isNotEmpty)
-                  KeyValue(
-                    'Next contact',
-                    displayDate(r.text('nextContactDate')),
-                  ),
-                if (r.text('lastOutcome').isNotEmpty)
-                  Tag('Last outcome · ${r.text('lastOutcome')}'),
-                if (!safe) ...[
-                  const SizedBox(height: 10),
-                  Tag(
-                    '${r.text('safetyStatus')} · do not contact',
-                    color: Pro.red,
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    if (w.can('payments.create'))
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Pro.green,
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: () => money(true, person),
-                        child: const Text('Receive'),
-                      ),
-                    OutlinedButton(
-                      onPressed: () =>
-                          navigate(ctx, LedgerTimeline(w: w, person: person)),
-                      child: const Text('Statement'),
+                  )
+                : null,
+
+            onNotes: w.canFollowUpLenDen
+                ? () => navigate(
+                    ctx,
+                    FollowUpPage(w: w, person: person, quick: true),
+                  )
+                : null,
+            onPromise: w.canFollowUpLenDen
+                ? () => navigate(
+                    ctx,
+                    FollowUpPage(
+                      w: w,
+                      person: person,
+                      quick: true,
+                      initialKind: 'Promise',
                     ),
-                    if (w.can('customers.manage'))
-                      TextButton(
-                        onPressed: () async {
-                          await navigate(
-                            ctx,
-                            FollowUpPage(w: w, person: person),
-                          );
-                          if (mounted) setState(() => refresh++);
-                        },
-                        child: const Text('Promise / notes'),
+                  )
+                : null,
+            onEditNotes: w.user.owner
+                ? () async {
+                    await navigate(
+                      ctx,
+                      LenDenNotesPage(
+                        w: w,
+                        person: person,
+                        returnToLedgerOnSave: true,
                       ),
-                    TextButton(
-                      onPressed: safe && balance.isPositive
-                          ? () => reminder(ctx, w, person)
-                          : null,
-                      child: const Text('Remind'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                    );
+                    if (mounted) {
+                      setState(() {
+                        selected.clear();
+                        refresh++;
+                      });
+                    }
+                  }
+                : null,
+            onRemind: canQueueLedgerReminder(r)
+                ? () => reminder(ctx, w, person)
+                : null,
+            onContactStatus: w.user.owner && w.can('customers.view')
+                ? () async {
+                    final changed = await editCustomerContactStatus(
+                      ctx,
+                      w,
+                      person,
+                    );
+                    if (changed == true && mounted) {
+                      setState(() {
+                        selected.clear();
+                        refresh++;
+                      });
+                    }
+                  }
+                : null,
           ),
         );
       },
@@ -766,11 +833,14 @@ class MoneyPage extends StatefulWidget {
 }
 
 class _MoneyPageState extends State<MoneyPage> {
+  bool get requestOnly =>
+      widget.receive && !widget.supplier && !widget.w.canCollectCustomerDues;
   final form = GlobalKey<FormState>();
   final amount = TextEditingController(),
       note = TextEditingController(),
       reference = TextEditingController();
   final keyId = newCommandId();
+  final allocationKey = GlobalKey<PaymentAllocationPickerState>();
   Record? person;
   String date = today(), purpose = 'Given money';
   String? promise;
@@ -798,12 +868,34 @@ class _MoneyPageState extends State<MoneyPage> {
       }
       return;
     }
+    final allocations = allocationKey.currentState?.selection ?? <Json>[];
+    final allocationError = allocationKey.currentState?.validate(
+      fieldMoney(amount),
+    );
+    if (allocationError != null && !moneySaved) {
+      setState(() => error = allocationError);
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
     });
     final w = widget.w;
     try {
+      if (requestOnly) {
+        await w.command('/lenden/collection-requests', {
+          'branchId': w.branchId,
+          'customerId': person!.id,
+          'amount': fieldMoney(amount).decimal,
+          'businessDate': date,
+          'note': note.text.trim(),
+        }, key: keyId);
+        if (mounted) {
+          toast(context, 'Owner review notified. No money was recorded.');
+          Navigator.pop(context);
+        }
+        return;
+      }
       if (!moneySaved) {
         final value = fieldMoney(amount);
         if (!widget.receive && !widget.supplier && purpose == 'Given money') {
@@ -827,8 +919,8 @@ class _MoneyPageState extends State<MoneyPage> {
             'businessDate': date,
             'reference': reference.text.trim(),
             'note': note.text.trim(),
-            'allocations': [],
-            'autoAllocate': !refund,
+            'allocations': allocations,
+            'autoAllocate': allocations.isEmpty,
             'refund': refund,
           }, key: keyId);
         }
@@ -869,7 +961,9 @@ class _MoneyPageState extends State<MoneyPage> {
   @override
   Widget build(BuildContext context) => Screen(
     busy: busy,
-    title: widget.supplier
+    title: requestOnly
+        ? 'Request collection'
+        : widget.supplier
         ? widget.receive
               ? 'Supplier refund'
               : 'Pay supplier'
@@ -877,10 +971,14 @@ class _MoneyPageState extends State<MoneyPage> {
         ? 'Receive money'
         : 'Give money',
     bottom: FilledButton(
-      onPressed: busy ? null : save,
+      onPressed: busy || (requestOnly && !widget.w.can('payments.create'))
+          ? null
+          : save,
       child: Text(
         busy
             ? 'Saving…'
+            : requestOnly
+            ? 'Send request'
             : moneySaved
             ? 'Retry follow-up only'
             : 'Confirm entry',
@@ -888,6 +986,12 @@ class _MoneyPageState extends State<MoneyPage> {
     ),
     body: BodyList(
       children: [
+        if (widget.receive &&
+            !widget.supplier &&
+            !widget.w.canCollectCustomerDues)
+          const InfoBox(
+            'Enter the amount you were asked to collect. This notifies Owner review only; no payment or balance change is posted. The owner must collect personally.',
+          ),
         if (error != null) InfoBox(error!, error: true),
         if (moneySaved)
           const InfoBox(
@@ -908,7 +1012,11 @@ class _MoneyPageState extends State<MoneyPage> {
                             widget.w,
                             supplier: widget.supplier,
                           );
-                          if (p != null && mounted) setState(() => person = p);
+                          if (p != null && mounted) {
+                            setState(() {
+                              person = p;
+                            });
+                          }
                         },
                   icon: const Icon(Icons.person_outline_rounded),
                   label: Text(person?.name ?? 'Choose contact / add new'),
@@ -916,7 +1024,10 @@ class _MoneyPageState extends State<MoneyPage> {
                 if (person != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Text(person!.text('phone')),
+                    child: CustomerPhoneCopy(
+                      person: person!,
+                      child: Text(person!.text('phone')),
+                    ),
                   ),
                 const SizedBox(height: 16),
                 TextFormField(
@@ -930,7 +1041,29 @@ class _MoneyPageState extends State<MoneyPage> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                if (!widget.receive && !widget.supplier) ...[
+                if (widget.receive &&
+                    !widget.supplier &&
+                    !requestOnly &&
+                    person != null &&
+                    widget.w.can('customers.credit.view')) ...[
+                  // The subtree is scoped to the selected customer and branch.
+                  KeyedSubtree(
+                    key: ValueKey('${person!.id}-${widget.w.branchId}'),
+                    child: PaymentAllocationPicker(
+                      key: allocationKey,
+                      w: widget.w,
+                      customerId: person!.id,
+                      branchId: widget.w.branchId,
+                      amount: amount,
+                      enabled: !moneySaved && !busy,
+                      onChanged: (_) {},
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if (!widget.receive &&
+                    !widget.supplier &&
+                    widget.w.user.owner) ...[
                   DropdownButtonFormField<String>(
                     initialValue: purpose,
                     isExpanded: true,
@@ -944,58 +1077,66 @@ class _MoneyPageState extends State<MoneyPage> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                DropdownButtonFormField<int>(
-                  isExpanded: true,
-                  initialValue: method,
-                  decoration: const InputDecoration(
-                    labelText: 'Payment method',
+                if (!requestOnly)
+                  DropdownButtonFormField<int>(
+                    isExpanded: true,
+                    initialValue: method,
+                    decoration: const InputDecoration(
+                      labelText: 'Payment method',
+                    ),
+                    items: methods.entries
+                        .map(
+                          (e) => DropdownMenuItem(
+                            value: e.key,
+                            child: Text(e.value),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: moneySaved
+                        ? null
+                        : (v) => setState(() => method = v!),
                   ),
-                  items: methods.entries
-                      .map(
-                        (e) => DropdownMenuItem(
-                          value: e.key,
-                          child: Text(e.value),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: moneySaved
-                      ? null
-                      : (v) => setState(() => method = v!),
-                ),
                 const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  onPressed: moneySaved
-                      ? null
-                      : () async {
-                          final d = await chooseDate(context, date);
-                          if (d != null && mounted) setState(() => date = d);
-                        },
-                  icon: const Icon(Icons.calendar_today_outlined, size: 18),
-                  label: Text('Original date · ${displayDate(date)}'),
-                ),
+                if (!requestOnly)
+                  OutlinedButton.icon(
+                    onPressed: moneySaved
+                        ? null
+                        : () async {
+                            final d = await chooseDate(context, date);
+                            if (d != null && mounted) setState(() => date = d);
+                          },
+                    icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                    label: Text('Original date · ${displayDate(date)}'),
+                  ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: note,
+                  maxLength: requestOnly ? 500 : null,
                   enabled: !moneySaved,
                   validator: !widget.receive && !widget.supplier
                       ? requiredValue
                       : null,
                   maxLines: 2,
                   decoration: InputDecoration(
-                    labelText: !widget.receive && !widget.supplier
+                    labelText: requestOnly
+                        ? 'Note for owner (optional)'
+                        : !widget.receive && !widget.supplier
                         ? 'Reason / register note *'
                         : 'Register note (optional)',
                   ),
                 ),
                 const SizedBox(height: 16),
-                TextFormField(
-                  controller: reference,
-                  enabled: !moneySaved,
-                  decoration: const InputDecoration(
-                    labelText: 'Bank / UPI reference (optional)',
+                if (!requestOnly)
+                  TextFormField(
+                    controller: reference,
+                    enabled: !moneySaved,
+                    decoration: const InputDecoration(
+                      labelText: 'Bank / UPI reference (optional)',
+                    ),
                   ),
-                ),
-                if (!widget.supplier &&
+                if (!requestOnly &&
+                    !widget.supplier &&
+                    widget.w.user.owner &&
                     widget.w.can('customers.manage') &&
                     widget.w.can('customers.credit.view')) ...[
                   const SizedBox(height: 16),
@@ -1025,11 +1166,13 @@ class _MoneyPageState extends State<MoneyPage> {
             ),
           ),
         ),
-        if (!widget.supplier &&
+        if (!requestOnly &&
+            !widget.supplier &&
             person != null &&
             widget.w.can('customers.credit.view'))
           ResourceView(
-            key: ValueKey('balance-${person!.id}-${widget.w.revision}'),
+            key: ValueKey('balance-${person!.id}'),
+            refreshToken: widget.w.revision,
             load: () => widget.w.api.get(
               '/customers/${person!.id}',
               query: widget.w.query(),
@@ -1086,9 +1229,10 @@ class _MoneyPageState extends State<MoneyPage> {
             },
           ),
         const SizedBox(height: 14),
-        const InfoBox(
-          'Receive reduces the customer balance. Give adds to it. No invoice selection is required; actual receipts are applied by the server.',
-        ),
+        if (!requestOnly)
+          const InfoBox(
+            'Receive reduces the customer balance. Give adds to it. No invoice selection is required; actual receipts are applied by the server.',
+          ),
       ],
     ),
   );
@@ -1139,6 +1283,11 @@ class LedgerTimeline extends StatelessWidget {
               const SizedBox(height: 6),
               Text(r.text('kind'), style: Theme.of(ctx).textTheme.titleMedium),
               if (r.text('note').isNotEmpty) Text(r.text('note')),
+              if (r.text('targetEntryId').isNotEmpty)
+                Text(
+                  'Applied to ${displayDate(r.text('allocationOriginalDate'))} · ${r.text('allocationLabel')} · Entry ${r.text('targetEntryId')}',
+                  style: const TextStyle(fontSize: 12, color: Pro.blue),
+                ),
               const SizedBox(height: 10),
               KeyValue(
                 r.text('sourceReference').isNotEmpty
@@ -1172,6 +1321,39 @@ class LedgerTimeline extends StatelessWidget {
                   ],
                 ),
               ],
+              if (!supplier &&
+                  w.api.user?.owner == true &&
+                  ['OpeningDue', 'LenDenGiven'].contains(r.text('kind')) &&
+                  !r.flag('reversed')) ...[
+                if (r.text('lastCorrectionReason').isNotEmpty)
+                  Text(
+                    'Corrected: ${r.text('lastCorrectionReason')}',
+                    style: const TextStyle(color: Pro.amber),
+                  ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final saved = await navigate<bool>(
+                      ctx,
+                      LedgerCorrectionPage(w: w, entry: r),
+                    );
+                    if (saved == true) reload();
+                  },
+                  icon: const Icon(Icons.edit_note_outlined),
+                  label: const Text('Correct entry / history'),
+                ),
+              ],
+              if (!supplier && w.user.owner)
+                TextButton.icon(
+                  onPressed: () async {
+                    final saved = await navigate<bool>(
+                      ctx,
+                      LenDenNoteEditor(w: w, record: r, ledgerEntry: true),
+                    );
+                    if (saved == true) reload();
+                  },
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  label: const Text('Edit existing note'),
+                ),
               KeyValue('Received / credited', inr(r.money('credit'))),
               if (r.optionalMoney('runningBalance') != null)
                 KeyValue(
@@ -1192,7 +1374,15 @@ class LedgerTimeline extends StatelessWidget {
 class FollowUpPage extends StatefulWidget {
   final Workspace w;
   final Record person;
-  const FollowUpPage({super.key, required this.w, required this.person});
+  final bool quick;
+  final String initialKind;
+  const FollowUpPage({
+    super.key,
+    required this.w,
+    required this.person,
+    this.quick = false,
+    this.initialKind = 'Note',
+  }) : assert(initialKind == 'Note' || initialKind == 'Promise');
   @override
   State<FollowUpPage> createState() => _FollowUpPageState();
 }
@@ -1200,7 +1390,7 @@ class FollowUpPage extends StatefulWidget {
 class _FollowUpPageState extends State<FollowUpPage> {
   final note = TextEditingController();
   final keyId = newCommandId();
-  String kind = 'Note';
+  late String kind = widget.initialKind;
   String? promise, contact;
   String? error;
   bool busy = false;
@@ -1211,7 +1401,7 @@ class _FollowUpPageState extends State<FollowUpPage> {
   }
 
   Future<void> save() async {
-    if (note.text.trim().isEmpty) {
+    if (kind != 'Promise' && note.text.trim().isEmpty) {
       setState(() => error = 'Add a short conversation or register note.');
       return;
     }
@@ -1234,7 +1424,7 @@ class _FollowUpPageState extends State<FollowUpPage> {
         'promiseDate': kind == 'Promise' ? promise : null,
         'nextContactDate': contact,
       }, key: keyId);
-      if (mounted) Navigator.pop(context);
+      if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) setState(() => error = failureMessage(e));
     } finally {
@@ -1245,10 +1435,22 @@ class _FollowUpPageState extends State<FollowUpPage> {
   @override
   Widget build(BuildContext context) => Screen(
     busy: busy,
-    title: 'Promise / follow-up',
+    title: widget.quick
+        ? kind == 'Promise'
+              ? 'Add payment promise'
+              : 'Add note'
+        : 'Promise / follow-up',
     bottom: FilledButton(
       onPressed: busy ? null : save,
-      child: Text(busy ? 'Saving…' : 'Save follow-up'),
+      child: Text(
+        busy
+            ? 'Saving…'
+            : widget.quick
+            ? kind == 'Promise'
+                  ? 'Save promise'
+                  : 'Save note'
+            : 'Save follow-up',
+      ),
     ),
     body: BodyList(
       children: [
@@ -1262,37 +1464,38 @@ class _FollowUpPageState extends State<FollowUpPage> {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 18),
-              DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: kind,
-                decoration: const InputDecoration(labelText: 'Record type'),
-                items:
-                    [
-                          'Promise',
-                          'Call',
-                          'Note',
-                          'ClearPromise',
-                          'ClearContact',
-                          'Contacted',
-                          'Unreachable',
-                          'Disputed',
-                        ]
-                        .map(
-                          (s) => DropdownMenuItem(
-                            value: s,
-                            child: Text(
-                              s == 'ClearPromise'
-                                  ? 'Clear earlier promise'
-                                  : s == 'ClearContact'
-                                  ? 'Clear next contact date'
-                                  : s,
+              if (!widget.quick)
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: kind,
+                  decoration: const InputDecoration(labelText: 'Record type'),
+                  items:
+                      [
+                            'Promise',
+                            'Call',
+                            'Note',
+                            'ClearPromise',
+                            'ClearContact',
+                            'Contacted',
+                            'Unreachable',
+                            'Disputed',
+                          ]
+                          .map(
+                            (s) => DropdownMenuItem(
+                              value: s,
+                              child: Text(
+                                s == 'ClearPromise'
+                                    ? 'Clear earlier promise'
+                                    : s == 'ClearContact'
+                                    ? 'Clear next contact date'
+                                    : s,
+                              ),
                             ),
-                          ),
-                        )
-                        .toList(),
-                onChanged: (v) => setState(() => kind = v!),
-              ),
-              const SizedBox(height: 16),
+                          )
+                          .toList(),
+                  onChanged: (v) => setState(() => kind = v!),
+                ),
+              if (!widget.quick) const SizedBox(height: 16),
               if (kind == 'Promise')
                 OutlinedButton.icon(
                   onPressed: () async {
@@ -1308,32 +1511,36 @@ class _FollowUpPageState extends State<FollowUpPage> {
                     promise == null ? 'Promise date *' : displayDate(promise!),
                   ),
                 ),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: kind == 'ClearContact'
-                    ? null
-                    : () async {
-                        final d = await chooseDate(
-                          context,
-                          contact ?? today(),
-                          future: true,
-                        );
-                        if (d != null && mounted) setState(() => contact = d);
-                      },
-                child: Text(
-                  kind == 'ClearContact'
-                      ? 'Next contact will be cleared'
-                      : contact == null
-                      ? 'Next contact (optional)'
-                      : displayDate(contact!),
+              if (!widget.quick) const SizedBox(height: 12),
+              if (!widget.quick)
+                OutlinedButton(
+                  onPressed: kind == 'ClearContact'
+                      ? null
+                      : () async {
+                          final d = await chooseDate(
+                            context,
+                            contact ?? today(),
+                            future: true,
+                          );
+                          if (d != null && mounted) setState(() => contact = d);
+                        },
+                  child: Text(
+                    kind == 'ClearContact'
+                        ? 'Next contact will be cleared'
+                        : contact == null
+                        ? 'Next contact (optional)'
+                        : displayDate(contact!),
+                  ),
                 ),
-              ),
               const SizedBox(height: 16),
               TextField(
                 controller: note,
+                maxLength: 2000,
                 maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Conversation / note *',
+                decoration: InputDecoration(
+                  labelText: kind == 'Promise'
+                      ? 'Note (optional)'
+                      : 'Conversation / note *',
                 ),
               ),
             ],
@@ -1588,7 +1795,7 @@ class _RegisterImportPageState extends State<RegisterImportPage> {
     body: BodyList(
       children: [
         const InfoBox(
-          'Use all template column headers, even when optional cells are blank. Dates use yyyy-MM-dd. Import up to 500 rows per file. Customers are matched or created by name and phone only after you confirm the preview.',
+          'Use all template column headers, even when optional cells are blank. Dates use DD/MM/YYYY (ISO dates are also accepted). Import up to 500 rows per file. Customers are matched or created by name and phone only after you confirm the preview.',
         ),
         TextButton.icon(
           onPressed: () async {
@@ -1686,6 +1893,77 @@ class _RegisterImportPageState extends State<RegisterImportPage> {
       ],
     ),
   );
+}
+
+Future<void> callLedgerCustomer(
+  BuildContext context,
+  Workspace w,
+  Record person,
+) async {
+  if (w.api.isDemo) {
+    toast(context, 'Demo contact: no real call is opened.');
+    return;
+  }
+  try {
+    final latest = Record(
+      jsonOf(
+        await w.api.get(
+          '/customers/${person.id}',
+          query: w.query({'contactCheck': newCommandId()}),
+        ),
+      ),
+    ).child('party');
+    if (!context.mounted) return;
+    if (!['', 'Clear'].contains(latest.text('safetyStatus'))) {
+      toast(
+        context,
+        'Calling is disabled for this flagged customer. Review their status first.',
+      );
+      return;
+    }
+    final phones = [latest.text('phone'), latest.text('alternatePhone')]
+        .map((p) => p.replaceAll(RegExp(r'[ ()-]'), ''))
+        .where((p) => RegExp(r'^\+?\d{10,15}$').hasMatch(p))
+        .toSet()
+        .toList();
+    if (phones.isEmpty) {
+      toast(context, 'No usable phone number is saved.');
+      return;
+    }
+    String? phone = phones.first;
+    if (phones.length > 1) {
+      phone = await showModalBottomSheet<String>(
+        context: context,
+        builder: (c) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text('Call · ${latest.name}'),
+              ),
+              for (final p in phones)
+                ListTile(
+                  title: Text(p),
+                  trailing: const Icon(Icons.call_outlined),
+                  onTap: () => Navigator.pop(c, p),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (phone == null || !context.mounted) return;
+    if (!await launchUrl(
+          Uri(scheme: 'tel', path: phone),
+          mode: LaunchMode.externalApplication,
+        ) &&
+        context.mounted) {
+      toast(context, 'No compatible calling app is installed.');
+    }
+  } catch (e) {
+    if (context.mounted) toast(context, failureMessage(e));
+  }
 }
 
 Future<void> reminder(BuildContext context, Workspace w, Record person) async {

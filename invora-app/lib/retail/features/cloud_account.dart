@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../data/cloud_gateway.dart';
+import 'workbook_setup.dart';
 import '../data/token_vault.dart';
 import '../domain/records.dart';
 import '../domain/gst_states.dart';
@@ -373,11 +374,59 @@ class SyncStatusPage extends StatelessWidget {
                 ),
               ),
             const SizedBox(height: 16),
+            if (w.user.owner && !w.api.isDemo) ...[
+              OutlinedButton.icon(
+                onPressed: () => navigate(context, WorkbookSetupPage(w: w)),
+                icon: const Icon(Icons.table_chart_outlined),
+                label: Text(
+                  r.text('workbookUrl').isEmpty
+                      ? 'Connect Google Sheets'
+                      : 'Open shop workbook',
+                ),
+              ),
+              if (r.text('workbookOwnerEmail').isNotEmpty)
+                Text('Linked shop email: ${r.text('workbookOwnerEmail')}'),
+              const SizedBox(height: 12),
+            ],
             Text(
-              'Last workbook sync: ${r.text('lastSheetsSyncUtc', 'Not yet connected')}',
+              'Last workbook sync: ${displayDateTime(r.text('lastSheetsSyncUtc', 'Not yet connected'))}',
+            ),
+            if (r.json.containsKey('currentRevision')) ...[
+              const SizedBox(height: 8),
+              KeyValue(
+                'Saved database revision',
+                '${r.integer('currentRevision')}',
+              ),
+              KeyValue(
+                'Workbook revision',
+                r.json.containsKey('lastMirroredRevision')
+                    ? '${r.integer('lastMirroredRevision')}'
+                    : 'Not confirmed',
+              ),
+              KeyValue(
+                'Recovery snapshot revision',
+                r.json.containsKey('lastBackupRevision')
+                    ? '${r.integer('lastBackupRevision')}'
+                    : 'Not confirmed',
+              ),
+            ],
+            if (r.text('sheets') == 'pending')
+              const InfoBox(
+                'Your records are saved in Firebase. The workbook is catching up; it is not yet the latest copy.',
+              ),
+            if (r.text('sheets') == 'failed')
+              InfoBox(
+                r.text(
+                  'lastSheetsError',
+                  'Workbook sync failed. Saved Firebase records are retained; the worker will retry.',
+                ),
+                error: true,
+              ),
+            Text(
+              'Last encrypted backup: ${displayDateTime(r.text('lastBackupUtc', 'Not yet configured'))}',
             ),
             Text(
-              'Last encrypted backup: ${r.text('lastBackupUtc', 'Not yet configured')}',
+              'Last independent offsite copy: ${displayDateTime(r.text('lastOffsiteUtc', 'Not yet confirmed'))}',
             ),
             Text(
               'Schedule: ${r.text('backupSchedule', 'Daily at 9 PM · India time')}',
@@ -393,6 +442,11 @@ class SyncStatusPage extends StatelessWidget {
             if (r.flag('backupBehind'))
               const InfoBox(
                 'New changes are saved in Firebase. The next scheduled recovery file will include them.',
+              ),
+            if (r.text('offsite') == 'failed')
+              const InfoBox(
+                'The latest Backblaze copy failed. Check the independent copy separately from the private backup.',
+                error: true,
               ),
             const SizedBox(height: 12),
             const InfoBox(

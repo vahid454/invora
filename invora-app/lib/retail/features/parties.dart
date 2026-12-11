@@ -1,3 +1,6 @@
+import 'lenden_notes.dart';
+import '../presentation/customer_phone.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../application/workspace.dart';
@@ -7,6 +10,7 @@ import '../presentation/async_views.dart';
 import '../presentation/documents.dart';
 import '../../inovra/domain/shop_models.dart' show newCommandId;
 import 'ledger.dart';
+import 'contact_import.dart';
 import 'business_workspace.dart';
 
 class PartiesPage extends StatelessWidget {
@@ -27,6 +31,15 @@ class PartiesPage extends StatelessWidget {
         ? 'Suppliers'
         : 'Customers',
     actions: [
+      if (!supplier && !choosing && w.can('customers.manage'))
+        IconButton(
+          tooltip: 'Import phone contacts / file',
+          icon: const Icon(Icons.contact_page_outlined),
+          onPressed: () async {
+            await navigate(context, ContactImportPage(w: w));
+            w.changed();
+          },
+        ),
       if (w.can(supplier ? 'supplier.manage' : 'customers.manage'))
         IconButton(
           tooltip: 'Add new contact',
@@ -47,7 +60,6 @@ class PartiesPage extends StatelessWidget {
         ),
     ],
     body: PagedRecords(
-      key: ValueKey(w.revision),
       workspace: w,
       path: path,
       searchLabel: 'Name or either mobile number',
@@ -105,6 +117,7 @@ class PartiesPage extends StatelessWidget {
               ],
             ),
             trailing: const Icon(Icons.chevron_right_rounded),
+            onLongPress: () => copyCustomerPhone(ctx, r),
             onTap: () async {
               if (choosing) {
                 Navigator.pop(ctx, r);
@@ -340,80 +353,93 @@ class PartyProfile extends StatelessWidget {
         final balance = detail.optionalMoney('balance');
         return BodyList(
           children: [
-            Panel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    contact.name,
-                    style: Theme.of(ctx).textTheme.headlineLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    [
-                      contact.text('phone'),
-                      contact.text('alternatePhone'),
-                    ].where((s) => s.isNotEmpty).join(' / '),
-                  ),
-                  if (contact.flag('contactNeedsReview'))
-                    const InfoBox(
-                      'This source register entry has no valid primary phone. Verify and edit the contact before using reminders.',
+            CustomerPhoneCopy(
+              person: contact,
+              child: Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      contact.name,
+                      style: Theme.of(ctx).textTheme.headlineLarge,
                     ),
-                  if (contact.text('sourceCustomerId').isNotEmpty)
-                    KeyValue(
-                      'Source customer ID',
-                      contact.text('sourceCustomerId'),
+                    const SizedBox(height: 8),
+                    Text(
+                      [
+                        contact.text('phone'),
+                        contact.text('alternatePhone'),
+                      ].where((s) => s.isNotEmpty).join(' / '),
                     ),
-                  if (contact.text('notes').isNotEmpty)
-                    Text(contact.text('notes')),
-                  if (contact.text('address').isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(contact.text('address')),
+                    TextButton.icon(
+                      onPressed: () => copyCustomerPhone(ctx, contact),
+                      icon: const Icon(Icons.copy_outlined, size: 16),
+                      label: const Text('Copy phone'),
                     ),
-                  if (contact.text('gstin').isNotEmpty)
-                    KeyValue('GSTIN', contact.text('gstin')),
-                  if (!supplier) ...[
-                    const SizedBox(height: 12),
-                    Tag(contact.text('safetyStatus', 'Clear')),
-                  ],
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      if (w.can(
-                        supplier ? 'supplier.manage' : 'customers.manage',
-                      ))
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          label: const Text('Edit contact'),
-                          onPressed: () async {
-                            await navigate(
-                              ctx,
-                              PartyEditor(
-                                w: w,
-                                supplier: supplier,
-                                original: contact,
-                              ),
-                            );
-                            reload();
-                          },
-                        ),
-                      if (!supplier && w.can('customers.manage'))
-                        TextButton(
-                          onPressed: () async {
-                            await navigate(
-                              ctx,
-                              SafetyPage(w: w, person: contact),
-                            );
-                            reload();
-                          },
-                          child: const Text('Internal safety flag'),
-                        ),
+                    if (contact.flag('contactNeedsReview'))
+                      const InfoBox(
+                        'This source register entry has no valid primary phone. Verify and edit the contact before using reminders.',
+                      ),
+                    if (contact.text('sourceCustomerId').isNotEmpty)
+                      KeyValue(
+                        'Source customer ID',
+                        contact.text('sourceCustomerId'),
+                      ),
+                    if (contact.text('notes').isNotEmpty)
+                      Text(contact.text('notes')),
+                    if (contact.text('address').isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(contact.text('address')),
+                      ),
+                    if (contact.text('gstin').isNotEmpty)
+                      KeyValue('GSTIN', contact.text('gstin')),
+                    if (!supplier) ...[
+                      const SizedBox(height: 12),
+                      Tag(contact.text('safetyStatus', 'Clear')),
                     ],
-                  ),
-                ],
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (w.can(
+                              supplier ? 'supplier.manage' : 'customers.manage',
+                            ) &&
+                            (supplier ||
+                                w.user.owner ||
+                                !contact.flag('hasLedgerHistory')))
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                            label: const Text('Edit contact'),
+                            onPressed: () async {
+                              await navigate(
+                                ctx,
+                                PartyEditor(
+                                  w: w,
+                                  supplier: supplier,
+                                  original: contact,
+                                ),
+                              );
+                              reload();
+                            },
+                          ),
+                        if (!supplier &&
+                            w.user.owner &&
+                            w.can('customers.manage'))
+                          TextButton(
+                            onPressed: () async {
+                              await navigate(
+                                ctx,
+                                SafetyPage(w: w, person: contact),
+                              );
+                              reload();
+                            },
+                            child: const Text('Internal safety flag'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 14),
@@ -447,23 +473,35 @@ class PartyProfile extends StatelessWidget {
                     reload();
                   },
                   icon: const Icon(Icons.south_west_rounded),
-                  label: Text(supplier ? 'Pay supplier' : 'Receive money'),
+                  label: Text(
+                    supplier
+                        ? 'Pay supplier'
+                        : w.canCollectCustomerDues
+                        ? 'Receive money'
+                        : 'Request',
+                  ),
                 ),
                 second: OutlinedButton(
-                  onPressed: () async {
-                    await navigate(
-                      ctx,
-                      MoneyPage(
-                        w: w,
-                        person: contact,
-                        supplier: supplier,
-                        receive: supplier,
-                      ),
-                    );
-                    reload();
-                  },
+                  onPressed: !supplier && !w.canCreateLenDen
+                      ? null
+                      : () async {
+                          await navigate(
+                            ctx,
+                            MoneyPage(
+                              w: w,
+                              person: contact,
+                              supplier: supplier,
+                              receive: supplier,
+                            ),
+                          );
+                          reload();
+                        },
                   child: Text(supplier ? 'Receive refund' : 'Give money'),
                 ),
+              ),
+            if (!supplier && !w.canCollectCustomerDues)
+              const InfoBox(
+                'The owner collects existing LenDen dues. Receive payment for a new sale during billing.',
               ),
             if (!supplier) ...[
               if (contact.text('companionName').isNotEmpty ||
@@ -518,9 +556,12 @@ class PartyProfile extends StatelessWidget {
             if (!supplier && w.can('customers.credit.view'))
               MenuTile(
                 title: 'Payment promises & notes',
-                subtitle: 'Record an optional date or follow-up',
+                subtitle: w.user.owner
+                    ? 'Add a note or edit an existing note'
+                    : 'View notes and promises',
                 icon: Icons.event_note_outlined,
-                onTap: () => navigate(ctx, FollowUpPage(w: w, person: contact)),
+                onTap: () =>
+                    navigate(ctx, LenDenNotesPage(w: w, person: contact)),
               ),
             for (final n in detail.records('notes'))
               Padding(
@@ -534,20 +575,71 @@ class PartyProfile extends StatelessWidget {
   );
 }
 
+Future<bool?> editCustomerContactStatus(
+  BuildContext context,
+  Workspace w,
+  Record person,
+) {
+  FocusManager.instance.primaryFocus?.unfocus();
+  return showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => SafetyPage(w: w, person: person, sheet: true),
+  );
+}
+
 class SafetyPage extends StatefulWidget {
   final Workspace w;
   final Record person;
-  const SafetyPage({super.key, required this.w, required this.person});
+  final bool sheet;
+  const SafetyPage({
+    super.key,
+    required this.w,
+    required this.person,
+    this.sheet = false,
+  });
   @override
   State<SafetyPage> createState() => _SafetyPageState();
 }
 
 class _SafetyPageState extends State<SafetyPage> {
   final reason = TextEditingController();
-  final keyId = newCommandId();
-  late String status = widget.person.text('safetyStatus', 'Clear');
-  bool busy = false;
+  String keyId = newCommandId(), status = 'Clear', expectedStatus = 'Clear';
+  Record current = const Record({});
+  bool busy = false, ready = false;
   String? error;
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    setState(() {
+      ready = false;
+      error = null;
+    });
+    try {
+      final value = await widget.w.detail('/customers/${widget.person.id}');
+      if (!mounted) return;
+      final person = value.json['party'] is Map ? value.child('party') : value;
+      setState(() {
+        current = person;
+        expectedStatus = person.text('safetyStatus', 'Clear');
+        status = expectedStatus == 'Blacklist'
+            ? 'Blocked'
+            : expectedStatus.isEmpty
+            ? 'Clear'
+            : expectedStatus;
+        ready = true;
+        keyId = newCommandId();
+      });
+    } catch (e) {
+      if (mounted) setState(() => error = failureMessage(e));
+    }
+  }
+
   @override
   void dispose() {
     reason.dispose();
@@ -555,11 +647,15 @@ class _SafetyPageState extends State<SafetyPage> {
   }
 
   Future<void> save() async {
-    if (reason.text.trim().isEmpty) {
+    if (!ready || busy) return;
+    if (reason.text.trim().isEmpty || reason.text.trim().length > 500) {
       setState(() => error = 'Enter a reason for this internal change.');
       return;
     }
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      error = null;
+    });
     try {
       await widget.w.command(
         '/customers/${widget.person.id}/safety',
@@ -567,11 +663,12 @@ class _SafetyPageState extends State<SafetyPage> {
           'branchId': widget.w.branchId,
           'status': status,
           'reason': reason.text.trim(),
+          'expectedStatus': expectedStatus,
         },
         method: 'PUT',
         key: keyId,
       );
-      if (mounted) Navigator.pop(context);
+      if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) setState(() => error = failureMessage(e));
     } finally {
@@ -580,52 +677,128 @@ class _SafetyPageState extends State<SafetyPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Screen(
-    busy: busy,
-    title: 'Internal customer safety',
-    bottom: FilledButton(
-      onPressed: busy ? null : save,
-      child: Text(busy ? 'Saving…' : 'Save internal flag'),
-    ),
-    body: BodyList(
-      children: [
-        const InfoBox(
-          'Internal flags block new dealings and reminder/contact actions while preserving all financial history. Receiving money remains possible.',
+  Widget build(BuildContext context) {
+    final submit = FilledButton(
+      onPressed: busy || !ready ? null : save,
+      child: Text(busy ? 'Saving…' : 'Save contact status'),
+    );
+    final fields = <Widget>[
+      Text(
+        current.name.isEmpty ? widget.person.name : current.name,
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      const SizedBox(height: 12),
+      const InfoBox(
+        'These labels are private to your shop. Do not contact stops reminders and calls. Blocked, Defaulter and Fraud concern also stop new dealings. Balances and history stay unchanged; receiving money remains possible.',
+      ),
+      if (error != null) ...[
+        InfoBox(error!, error: true),
+        TextButton(
+          onPressed: busy ? null : load,
+          child: const Text('Reload current status'),
         ),
-        if (error != null) InfoBox(error!, error: true),
-        Panel(
+      ],
+      if (!ready && error == null) const LinearProgressIndicator(),
+      if (ready) ...[
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          key: ValueKey('contact-status-$expectedStatus'),
+          initialValue: status,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Status'),
+          items:
+              [
+                    'Clear',
+                    'DoNotContact',
+                    'Blocked',
+                    'Defaulter',
+                    'Fraud',
+                    if (![
+                      'Clear',
+                      'DoNotContact',
+                      'Blocked',
+                      'Defaulter',
+                      'Fraud',
+                    ].contains(status))
+                      status,
+                  ]
+                  .map(
+                    (v) => DropdownMenuItem(
+                      value: v,
+                      child: Text(customerContactStatusLabel(v)),
+                    ),
+                  )
+                  .toList(),
+          onChanged: busy
+              ? null
+              : (v) => setState(() {
+                  status = v!;
+                  keyId = newCommandId();
+                }),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: reason,
+          enabled: !busy,
+          maxLength: 500,
+          maxLines: 3,
+          onChanged: (_) => keyId = newCommandId(),
+          decoration: const InputDecoration(
+            labelText: 'Internal reason *',
+            hintText: 'Why should this contact status change?',
+          ),
+        ),
+        if (current.text('safetyNote').isNotEmpty)
+          Text(
+            'Previous reason: ${current.text('safetyNote')}',
+            style: const TextStyle(fontSize: 12),
+          ),
+      ],
+    ];
+    if (widget.sheet) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          18,
+          12,
+          18,
+          18 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SingleChildScrollView(
           child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              DropdownButtonFormField<String>(
-                initialValue: status,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Status'),
-                items: ['Clear', 'Blocked', 'Fraud']
-                    .map(
-                      (v) => DropdownMenuItem(
-                        value: v,
-                        child: Text(
-                          v == 'Blocked'
-                              ? 'Blacklisted / blocked'
-                              : v == 'Fraud'
-                              ? 'Fraud concern (internal)'
-                              : 'Clear',
-                        ),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Customer contact status',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
                       ),
-                    )
-                    .toList(),
-                onChanged: (v) => setState(() => status = v!),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close contact status',
+                    onPressed: busy ? null : () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
               ),
+              ...fields,
               const SizedBox(height: 16),
-              TextField(
-                controller: reason,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Reason *'),
-              ),
+              submit,
             ],
           ),
         ),
-      ],
-    ),
-  );
+      );
+    }
+    return Screen(
+      busy: busy,
+      title: 'Customer contact status',
+      bottom: submit,
+      body: BodyList(children: fields),
+    );
+  }
 }

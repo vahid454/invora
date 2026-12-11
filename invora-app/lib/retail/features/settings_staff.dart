@@ -1,3 +1,5 @@
+import '../domain/staff_access.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../application/workspace.dart';
@@ -412,7 +414,7 @@ class StaffPage extends StatelessWidget {
       row: (c, r, reload) => MenuTile(
         title: r.text('displayName'),
         subtitle:
-            '${r.text('login')} · ${r.flag('isOwner')
+            '${r.text('login')}${r.text('phone').isEmpty ? '' : ' · ${r.text('phone')}'} · ${r.flag('isOwner')
                 ? 'Owner'
                 : r.flag('isActive')
                 ? 'Active'
@@ -440,12 +442,23 @@ class _StaffEditorState extends State<StaffEditor> {
   final keyId = newCommandId();
   final name = TextEditingController(),
       login = TextEditingController(),
+      phone = TextEditingController(),
       password = TextEditingController();
   final Set<String> permissions = {}, branches = {};
   bool active = true, busy = false;
   String? error;
   final limit = TextEditingController(text: "0");
   bool inventoryApproval = false;
+  bool lendenCollectionEnabled = false;
+  bool get collectionReady =>
+      lendenCollectionEnabled &&
+      !supportReadOnly &&
+      {
+        'lenden.collect',
+        'payments.create',
+        'customers.view',
+        'customers.credit.view',
+      }.every(permissions.contains);
   bool supportReadOnly = false;
   String? supportUntil;
   static const supportPermissions = {
@@ -461,7 +474,17 @@ class _StaffEditorState extends State<StaffEditor> {
     if (p != null) {
       name.text = p.text('displayName');
       login.text = p.text('login');
-      permissions.addAll(p.strings('permissions'));
+      phone.text = p.text('phone');
+      permissions.addAll(
+        p
+            .strings('permissions')
+            .where(
+              (code) =>
+                  code != 'ledger.adjust' &&
+                  (code != 'lenden.collect' ||
+                      p.flag('lendenCollectionEnabled')),
+            ),
+      );
       branches.addAll(p.strings('branchIds'));
       active = p.flag('isActive');
       limit.text = p.text(
@@ -469,6 +492,7 @@ class _StaffEditorState extends State<StaffEditor> {
         p.strings('permissions').contains('sales.discount') ? '100' : '0',
       );
       inventoryApproval = p.flag('requiresInventoryApproval');
+      lendenCollectionEnabled = p.flag('lendenCollectionEnabled');
       supportReadOnly = p.flag('supportReadOnly');
       supportUntil = p.json['accessExpiresAtUtc'] as String?;
     } else {
@@ -480,6 +504,7 @@ class _StaffEditorState extends State<StaffEditor> {
   void dispose() {
     name.dispose();
     login.dispose();
+    phone.dispose();
     password.dispose();
     limit.dispose();
     super.dispose();
@@ -487,11 +512,18 @@ class _StaffEditorState extends State<StaffEditor> {
 
   Future<void> save() async {
     if (!form.currentState!.validate()) return;
+    if (active && (permissions.isEmpty || branches.isEmpty)) {
+      setState(
+        () => error = 'Choose a role/access group and at least one branch.',
+      );
+      return;
+    }
     setState(() => busy = true);
     try {
       if (widget.original == null) {
         await widget.w.command('/users/', {
           'login': login.text.trim(),
+          'phone': phone.text.trim(),
           'displayName': name.text.trim(),
           'password': password.text,
           'discountLimitPercent': limit.text.trim(),
@@ -499,17 +531,23 @@ class _StaffEditorState extends State<StaffEditor> {
           'supportReadOnly': supportReadOnly,
           'accessExpiresAtUtc': supportReadOnly ? supportUntil : null,
           'permissions': permissions.toList(),
+          'lendenCollectionEnabled': collectionReady,
           'branchIds': branches.toList(),
         }, key: keyId);
       } else {
         await widget.w.command(
           '/users/${widget.original!.id}/access',
           {
+            'displayName': name.text.trim(),
+            'phone': phone.text.trim(),
+            if (widget.original!.json['revision'] != null)
+              'expectedRevision': widget.original!.integer('revision'),
             'discountLimitPercent': limit.text.trim(),
             'requiresInventoryApproval': inventoryApproval,
             'supportReadOnly': supportReadOnly,
             'accessExpiresAtUtc': supportReadOnly ? supportUntil : null,
             'permissions': permissions.toList(),
+            'lendenCollectionEnabled': collectionReady,
             'branchIds': branches.toList(),
             'isActive': active,
           },
@@ -551,7 +589,7 @@ class _StaffEditorState extends State<StaffEditor> {
                   children: [
                     TextFormField(
                       controller: name,
-                      enabled: widget.original == null,
+                      enabled: widget.original?.flag('isOwner') != true,
                       validator: requiredValue,
                       decoration: const InputDecoration(
                         labelText: 'Full name *',
@@ -566,6 +604,27 @@ class _StaffEditorState extends State<StaffEditor> {
                         labelText: 'Staff email address *',
                       ),
                       keyboardType: TextInputType.emailAddress,
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: phone,
+                      enabled: widget.original?.flag('isOwner') != true,
+                      keyboardType: TextInputType.phone,
+                      validator: (v) {
+                        if ((v ?? '').trim().isEmpty) {
+                          return widget.original == null
+                              ? 'Enter the staff mobile number'
+                              : null;
+                        }
+                        return RegExp(r'^\+?[\d ()-]{10,19}$')
+                                .hasMatch(v!.trim())
+                            ? null
+                            : 'Enter a valid mobile number';
+                      },
+                      decoration: const InputDecoration(
+                        labelText: 'Staff mobile number',
+                        helperText: 'Staff can use this number or their email to sign in.',
+                      ),
                     ),
                     if (widget.original == null) ...[
                       const SizedBox(height: 16),
@@ -590,11 +649,25 @@ class _StaffEditorState extends State<StaffEditor> {
                 ),
               ),
             ),
+            if (widget.original != null && !widget.original!.flag('isOwner'))
+              OutlinedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => navigate(
+                        context,
+                        StaffPasswordResetPage(
+                          w: widget.w,
+                          staff: widget.original!,
+                        ),
+                      ),
+                icon: const Icon(Icons.lock_reset_outlined),
+                label: const Text('Set new temporary password'),
+              ),
             SwitchListTile.adaptive(
               title: const Text('Temporary read-only support'),
               subtitle: Text(
                 supportReadOnly
-                    ? 'Expires ${supportUntil ?? ''}. Selected views only; no changes or exports.'
+                    ? 'Expires ${displayDateTime(supportUntil ?? '')}. Selected views only; no changes or exports.'
                     : 'Owner-approved access for up to 24 hours.',
               ),
               value: supportReadOnly,
@@ -613,37 +686,41 @@ class _StaffEditorState extends State<StaffEditor> {
                 }
               }),
             ),
-            const Section('Owner guardrails'),
-            Panel(
-              child: Column(
-                children: [
-                  TextFormField(
-                    controller: limit,
-                    keyboardType: decimalKeyboard,
-                    validator: (v) {
-                      try {
-                        return fieldMoney(limit)
-                                    .compareTo(Money.parse('100')) <=
-                                0
-                            ? null
-                            : 'Maximum is 100%';
-                      } catch (_) {
-                        return 'Enter 0–100 with up to two decimals';
-                      }
-                    },
-                    decoration: const InputDecoration(
-                      labelText: 'Discount limit % without owner review',
-                      helperText: 'Requires sales.discount permission. Larger discounts go to Owner review.',
-                    ),
+            ExpansionTile(
+              title: const Text('Discount & stock safeguards'),
+              children: [
+                Panel(
+                  child: Column(
+                    children: [
+                      TextFormField(
+                        controller: limit,
+                        keyboardType: decimalKeyboard,
+                        validator: (v) {
+                          try {
+                            return fieldMoney(limit)
+                                        .compareTo(Money.parse('100')) <=
+                                    0
+                                ? null
+                                : 'Maximum is 100%';
+                          } catch (_) {
+                            return 'Enter 0–100 with up to two decimals';
+                          }
+                        },
+                        decoration: const InputDecoration(
+                          labelText: 'Discount limit % without owner review',
+                          helperText: 'Requires sales.discount permission. Larger discounts go to Owner review.',
+                        ),
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Owner reviews stock corrections'),
+                        value: inventoryApproval,
+                        onChanged: (v) => setState(() => inventoryApproval = v),
+                      ),
+                    ],
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Owner reviews stock corrections'),
-                    value: inventoryApproval,
-                    onChanged: (v) => setState(() => inventoryApproval = v),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
             const Section('Branch access'),
             Panel(
@@ -665,7 +742,7 @@ class _StaffEditorState extends State<StaffEditor> {
             ),
             const Section('Role presets'),
             const Text(
-              'Choose a starting role, then adjust individual permissions below. Only the owner can create staff or change access.',
+              'Choose a role, then use the simple access groups below. Detailed rights remain under Advanced.',
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -676,6 +753,7 @@ class _StaffEditorState extends State<StaffEditor> {
                   'Cashier': [
                     'sales.view',
                     'sales.create',
+                    'lenden.create',
                     'customers.view',
                     'customers.manage',
                     'customers.credit.view',
@@ -700,7 +778,7 @@ class _StaffEditorState extends State<StaffEditor> {
                     'customers.credit.view',
                     'payments.view',
                     'payments.create',
-                    'ledger.adjust',
+                    'lenden.create',
                     'reports.view',
                     'reports.export',
                     'expenses.view',
@@ -720,40 +798,107 @@ class _StaffEditorState extends State<StaffEditor> {
             ),
             const SizedBox(height: 16),
             const InfoBox(
-              'Staff must verify their email before accessing shop records. Share a unique temporary password privately and ask them to change it after signing in.',
+              'Share the temporary password privately. Staff sign in with email or mobile number, verify their email, then choose their own password before opening shop records. You can set a new temporary password later.',
             ),
-            const Section('Permissions'),
+            const Section('What this staff member can do'),
             Panel(
               child: Column(
                 children: [
-                  for (final item in list)
-                    Builder(
-                      builder: (c) {
-                        final r = item is String
-                            ? Record({'code': item, 'name': item})
-                            : Record(jsonOf(item));
-                        final code = r.text('code', r.text('key'));
-                        return CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            permissionLabel(code),
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                          value: permissions.contains(code),
-                          onChanged:
-                              supportReadOnly &&
-                                  !supportPermissions.contains(code)
-                              ? null
-                              : (v) => setState(
-                                  () => v == true
-                                      ? permissions.add(code)
-                                      : permissions.remove(code),
-                                ),
-                        );
-                      },
+                  for (final group in staffPermissionGroups.entries)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      tristate: true,
+                      title: Text(group.key),
+                      subtitle: Text(
+                        '${permissionGroupValue(permissions, group.value) == null ? 'Custom selection · ' : ''}${staffGroupDescriptions[group.key]!}',
+                      ),
+                      value: permissionGroupValue(permissions, group.value),
+                      onChanged: supportReadOnly
+                          ? null
+                          : (_) => setState(
+                              () => changePermissionGroup(
+                                permissions,
+                                group.key,
+                                permissionGroupValue(
+                                      permissions,
+                                      group.value,
+                                    ) !=
+                                    true,
+                              ),
+                            ),
                     ),
                 ],
               ),
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Receive existing LenDen payments'),
+              subtitle: const Text(
+                'Off: view, call, add notes/promises and new entries. On: also collect existing customer dues. Financial corrections and reversals stay owner-only.',
+              ),
+              value: collectionReady,
+              onChanged: supportReadOnly
+                  ? null
+                  : (enabled) => setState(() {
+                      lendenCollectionEnabled = enabled;
+                      if (enabled) {
+                        permissions.addAll({
+                          'lenden.collect',
+                          'payments.create',
+                          'customers.view',
+                          'customers.credit.view',
+                        });
+                      } else {
+                        permissions.remove('lenden.collect');
+                      }
+                    }),
+            ),
+            ExpansionTile(
+              title: const Text('Advanced · individual permissions'),
+              subtitle: const Text(
+                'Optional: fine-tune an existing custom role.',
+              ),
+              children: [
+                Panel(
+                  child: Column(
+                    children: [
+                      for (final item in list)
+                        Builder(
+                          builder: (c) {
+                            final r = item is String
+                                ? Record({'code': item, 'name': item})
+                                : Record(jsonOf(item));
+                            final code = r.text('code', r.text('key'));
+                            if ({
+                              'lenden.collect',
+                              'ledger.adjust',
+                            }.contains(code)) {
+                              return const SizedBox.shrink();
+                            }
+                            return CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                permissionLabel(code),
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                              value: permissions.contains(code),
+                              onChanged:
+                                  supportReadOnly &&
+                                      !supportPermissions.contains(code)
+                                  ? null
+                                  : (v) => setState(
+                                      () => v == true
+                                          ? permissions.add(code)
+                                          : permissions.remove(code),
+                                    ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
         );
@@ -767,28 +912,140 @@ class ActivityPage extends StatelessWidget {
   const ActivityPage({super.key, required this.w});
   @override
   Widget build(BuildContext context) => Screen(
-    title: 'Staff activity',
+    title: 'Team activity',
+    body: ResourceView(
+      refreshToken: w.revision,
+      load: () => w.api.get('/staff-activity', query: w.query()),
+      builder: (c, raw, reload) {
+        final people = Record(jsonOf(raw)).records('items');
+        return BodyList(
+          children: [
+            const InfoBox(
+              'Choose a person to review their actions. New changes show the previous and updated values; old records may not have snapshots.',
+            ),
+            const SizedBox(height: 12),
+            for (final person in people)
+              MenuTile(
+                title: '${person.name} · ${person.text('role')}',
+                subtitle:
+                    '${person.integer('count')} recorded actions${person.flag('isActive') ? '' : ' · Inactive'}\n${person.text('lastActivity').isEmpty ? 'No recorded activity yet' : 'Last action · ${displayDateTime(person.text('lastActivity'))}'}',
+                icon: person.text('role') == 'Owner'
+                    ? Icons.admin_panel_settings_outlined
+                    : Icons.person_outline,
+                onTap: () =>
+                    navigate(c, PersonActivityPage(w: w, person: person)),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class PersonActivityPage extends StatefulWidget {
+  final Workspace w;
+  final Record person;
+  const PersonActivityPage({super.key, required this.w, required this.person});
+  @override
+  State<PersonActivityPage> createState() => _PersonActivityPageState();
+}
+
+class _PersonActivityPageState extends State<PersonActivityPage> {
+  String? from, to;
+  @override
+  Widget build(BuildContext context) => Screen(
+    title: '${widget.person.name} · activity',
     body: PagedRecords(
-      workspace: w,
+      workspace: widget.w,
       path: '/audit-logs',
-      searchable: false,
+      searchLabel: 'Search action, customer, item or changed value',
+      filters: {'actorId': widget.person.id, 'from': from, 'to': to},
+      header: [
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton.icon(
+              icon: const Icon(Icons.date_range_outlined),
+              label: Text(
+                from == null
+                    ? 'Filter dates'
+                    : '${displayDate(from!)} – ${displayDate(to!)}',
+              ),
+              onPressed: () async {
+                final range = await showDateRangePicker(
+                  context: context,
+                  firstDate: DateTime(2020),
+                  lastDate: DateTime.now(),
+                );
+                if (range != null && mounted) {
+                  setState(() {
+                    from = day(range.start);
+                    to = day(range.end);
+                  });
+                }
+              },
+            ),
+            if (from != null)
+              TextButton(
+                onPressed: () => setState(() {
+                  from = null;
+                  to = null;
+                }),
+                child: const Text('Clear dates'),
+              ),
+          ],
+        ),
+      ],
       row: (c, r, reload) => Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: Panel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Tag(r.text('action')),
-              const SizedBox(height: 10),
-              Text(r.text('createdAtUtc')),
               Text(
-                'User · ${r.text('actorName', r.text('actorId'))}',
-                style: const TextStyle(fontSize: 12),
+                r.text('title', 'Shop activity'),
+                style: Theme.of(c).textTheme.titleMedium,
               ),
-              SelectableText(
-                'Record · ${r.text('resourceId')}',
-                style: const TextStyle(fontSize: 11),
+              Text(
+                '${r.text('actorName')} · ${displayDateTime(r.text('createdAtUtc'))}',
               ),
+              if (r.flag('detailsLimited'))
+                const Text(
+                  'This large operation has a limited change preview. Open its related records for the full details.',
+                ),
+              if (r.flag('legacyDetails'))
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'This older event has no saved before/after details.',
+                  ),
+                ),
+              for (final change in r.records('changes'))
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(
+                    '${change.text('operation')} · ${change.text('subject')}',
+                  ),
+                  children: [
+                    for (final field in change.records('changes'))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              field.text('label'),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text('Before: ${field.text('before')}'),
+                            Text('After: ${field.text('after')}'),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
             ],
           ),
         ),
@@ -799,7 +1056,16 @@ class ActivityPage extends StatelessWidget {
 
 class PasswordPage extends StatefulWidget {
   final Workspace w;
-  const PasswordPage({super.key, required this.w});
+  final bool requiredChange;
+  final Future<void> Function()? onChanged;
+  final VoidCallback? onLogout;
+  const PasswordPage({
+    super.key,
+    required this.w,
+    this.requiredChange = false,
+    this.onChanged,
+    this.onLogout,
+  });
   @override
   State<PasswordPage> createState() => _PasswordPageState();
 }
@@ -816,13 +1082,23 @@ class _PasswordPageState extends State<PasswordPage> {
     old.dispose();
     next.dispose();
     repeat.dispose();
+    if (widget.requiredChange) widget.w.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => Screen(
     busy: busy,
-    title: 'Change password',
+    title: widget.requiredChange
+        ? 'Choose your staff password'
+        : 'Change password',
+    actions: [
+      if (widget.onLogout != null)
+        TextButton(
+          onPressed: busy ? null : widget.onLogout,
+          child: const Text('Sign out'),
+        ),
+    ],
     bottom: FilledButton(
       onPressed: busy
           ? null
@@ -836,7 +1112,11 @@ class _PasswordPageState extends State<PasswordPage> {
                 });
                 if (mounted && context.mounted) {
                   toast(context, 'Password changed.');
-                  Navigator.pop(context);
+                  if (widget.onChanged != null) {
+                    await widget.onChanged!();
+                  } else {
+                    Navigator.pop(context);
+                  }
                 }
               } catch (e) {
                 if (mounted) setState(() => error = failureMessage(e));
@@ -848,6 +1128,10 @@ class _PasswordPageState extends State<PasswordPage> {
     ),
     body: BodyList(
       children: [
+        if (widget.requiredChange)
+          const InfoBox(
+            'Enter the temporary password given by your owner, then choose a new private password. Shop records open after this step.',
+          ),
         if (error != null) InfoBox(error!, error: true),
         Form(
           key: form,
@@ -994,7 +1278,7 @@ String permissionLabel(String code) =>
       'inventory.adjust': 'Adjust or correct stock',
       'inventory.transfer': 'Transfer stock between branches',
       'sales.view': 'View invoices',
-      'sales.create': 'Make sales',
+      'sales.create': 'Create bills and post unpaid amounts to LenDen',
       'sales.discount': 'Give discounts',
       'sales.return': 'Return items and refund',
       'sales.cancel': 'Cancel sales',
@@ -1002,7 +1286,9 @@ String permissionLabel(String code) =>
       'customers.manage': 'Add and edit customers',
       'customers.credit.view': 'View customer balances and statements',
       'payments.view': 'View payment history',
-      'payments.create': 'Receive or pay money',
+      'payments.create': 'Receive billing payments / pay suppliers',
+      'lenden.collect': 'Receive existing LenDen payments',
+      'lenden.create': 'Create new LenDen entries',
       'payments.reverse': 'Reverse incorrect payments',
       'ledger.adjust': 'Give money and enter old dues',
       'purchase.view': 'View purchases',
@@ -1020,3 +1306,104 @@ String permissionLabel(String code) =>
       'files.upload': 'Attach documents',
     }[code] ??
     code.replaceAll('.', ' ');
+
+class StaffPasswordResetPage extends StatefulWidget {
+  final Workspace w;
+  final Record staff;
+  const StaffPasswordResetPage({
+    super.key,
+    required this.w,
+    required this.staff,
+  });
+  @override
+  State<StaffPasswordResetPage> createState() => _StaffPasswordResetPageState();
+}
+
+class _StaffPasswordResetPageState extends State<StaffPasswordResetPage> {
+  final password = TextEditingController(), repeat = TextEditingController();
+  final form = GlobalKey<FormState>(), keyId = newCommandId();
+  bool busy = false;
+  String? error;
+  @override
+  void dispose() {
+    password.dispose();
+    repeat.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Screen(
+    title: 'Reset staff password',
+    busy: busy,
+    bottom: FilledButton(
+      onPressed: busy
+          ? null
+          : () async {
+              if (!form.currentState!.validate()) return;
+              setState(() {
+                busy = true;
+                error = null;
+              });
+              try {
+                await widget.w.command('/users/${widget.staff.id}/password', {
+                  'password': password.text,
+                }, key: keyId);
+                if (context.mounted) {
+                  toast(
+                    context,
+                    'Temporary password set. Staff must sign in and choose a new password.',
+                  );
+                  Navigator.pop(context);
+                }
+              } catch (e) {
+                if (mounted) setState(() => error = failureMessage(e));
+              } finally {
+                if (mounted) setState(() => busy = false);
+              }
+            },
+      child: Text(busy ? 'Updating…' : 'Set temporary password'),
+    ),
+    body: BodyList(
+      children: [
+        Text(
+          widget.staff.text('displayName'),
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const InfoBox(
+          'This signs the staff member out of existing sessions. Share the new temporary password privately; they must change it after sign-in. Existing passwords cannot be viewed.',
+        ),
+        if (error != null) InfoBox(error!, error: true),
+        Form(
+          key: form,
+          child: Panel(
+            child: Column(
+              children: [
+                TextFormField(
+                  controller: password,
+                  obscureText: true,
+                  maxLength: 128,
+                  validator: (v) => (v?.length ?? 0) >= 12
+                      ? null
+                      : 'Use at least 12 characters',
+                  decoration: const InputDecoration(
+                    labelText: 'New temporary password *',
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: repeat,
+                  obscureText: true,
+                  validator: (v) =>
+                      v == password.text ? null : 'Passwords must match',
+                  decoration: const InputDecoration(
+                    labelText: 'Repeat temporary password *',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}

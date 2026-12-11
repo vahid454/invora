@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:pdf/widgets.dart' as pdf;
 
 import '../domain/gateway.dart';
+import '../domain/contact_import.dart';
 import '../domain/records.dart';
 
 /// Disposable, explicitly labelled training workspace. Never connects to live
@@ -111,6 +112,9 @@ class DemoGateway implements RetailGateway {
       expenses = [],
       transfers = [],
       staff = [];
+  final Map<String, Json> correctedDues = {};
+  final List<Json> dueCorrections = [];
+  final List<Json> ledgerFollowups = [];
   final List<Json> accounts = [
     {
       'id': 'c1',
@@ -244,6 +248,13 @@ class DemoGateway implements RetailGateway {
       final sources = recordsOf(a['origins']).isEmpty
           ? <Json>[
               {
+                'id': '${a['id']}-origin-0',
+                'partyId': a['id'],
+                'branchId': 'main',
+                'revision': 0,
+                'kind': 'OpeningDue',
+                'debit': a['originalAmount'] ?? a['lenaHai'],
+                'credit': '0.00',
                 'businessDate': a['originalDate'],
                 'remaining': a['lenaHai'],
                 'originalAmount': a['originalAmount'] ?? a['lenaHai'],
@@ -382,6 +393,16 @@ class DemoGateway implements RetailGateway {
       return repairs.firstWhere((r) => r['id'] == path.split('/')[2]);
     }
     if (path == '/shifts') return page(shifts, query);
+    if (path == '/approvals/status') {
+      final pending = approvals.where((r) => r['status'] == 'Pending').toList();
+      return {
+        'pending': pending.length,
+        'collectionAttempts': pending
+            .where((r) => r['kind'] == 'CollectionAttempt')
+            .length,
+        'latestAtUtc': pending.lastOrNull?['createdAtUtc'] ?? '',
+      };
+    }
     if (path == '/approvals') return page(approvals, query);
     if (path == '/sync/status') {
       return {
@@ -542,18 +563,62 @@ class DemoGateway implements RetailGateway {
       ], query);
     }
     if (path.contains('/ledger')) {
+      final id = path.split('/')[2];
+      final a = ledgerRows({}).where((a) => a['id'] == id).firstOrNull;
       return page([
-        {
-          'id': 'e1',
-          'businessDate': '2026-10-12',
-          'kind': 'LenDenGiven',
-          'debit': '6300.00',
-          'credit': '0.00',
-          'note': 'Phone down payment remaining',
-        },
+        for (final e in recordsOf(a?['origins']))
+          {...e.json, ...?correctedDues[e.id]},
       ], query);
     }
-    if (path.contains('/followups')) return page([], query);
+    if (path.startsWith('/lenden/entries/') && path.endsWith('/corrections')) {
+      final id = path.split('/')[3];
+      final row = ledgerRows({})
+          .expand((a) => recordsOf(a['origins']))
+          .where((e) => e.id == id)
+          .firstOrNull;
+      if (row == null) {
+        throw const RetailFailure('This demo due was not found.');
+      }
+      final e = Record({...row.json, ...?correctedDues[id]});
+      final account = accounts.firstWhere((a) => a['id'] == e.text('partyId'));
+      return {
+        'entry': e.json,
+        'customerName': account['name'],
+        'accountBalance': account['netBalance'],
+        'accountRevision': account['revision'] ?? 0,
+        'remaining': e.money('remaining').decimal,
+        'applied': (e.money('debit') - e.money('remaining')).decimal,
+        'history': dueCorrections
+            .where((c) => c['entryId'] == id)
+            .toList()
+            .reversed
+            .toList(),
+      };
+    }
+    if (path.contains('/followups')) {
+      return page(
+        ledgerFollowups
+            .where((n) => n['customerId'] == path.split('/')[2])
+            .toList(),
+        query,
+      );
+    }
+    if (path.endsWith('/open-dues')) {
+      final customerId = path.split('/')[2];
+      final account = ledgerRows({'filter': 'owed'})
+          .where((a) => a['id'] == customerId)
+          .firstOrNull;
+      return {
+        'items': [
+          for (final (i, e) in recordsOf(account?['origins']).indexed)
+            {
+              ...e.json,
+              'id': e.id.isEmpty ? '$customerId-origin-$i' : e.id,
+              'label': e.text('note', 'Customer due'),
+            },
+        ],
+      };
+    }
     if (path.startsWith('/customers/') && !path.contains('statement')) {
       return {
         'party': customers.firstWhere(
@@ -654,11 +719,26 @@ class DemoGateway implements RetailGateway {
         'customers.credit.view',
         'payments.view',
         'payments.create',
+        'lenden.create',
         'ledger.adjust',
         'purchase.create',
         'reports.view',
         'reports.export',
       ];
+    }
+    if (path == '/staff-activity') {
+      return {
+        'items': [
+          {
+            'id': 'Demo Owner',
+            'name': 'Demo owner',
+            'role': 'Owner',
+            'isActive': true,
+            'count': 1,
+            'lastActivity': '2026-12-09T10:30:00Z',
+          },
+        ],
+      };
     }
     if (path == '/audit-logs') {
       return page([
@@ -666,6 +746,9 @@ class DemoGateway implements RetailGateway {
           'id': 'a1',
           'actorId': 'Demo Owner',
           'action': 'SALE_COMPLETED',
+          'actorName': 'Demo owner',
+          'title': 'Invoice activity',
+          'legacyDetails': true,
           'resourceId': 'DEMO-001',
           'createdAtUtc': '2026-11-27T10:30:00Z',
         },
@@ -788,6 +871,42 @@ class DemoGateway implements RetailGateway {
 
   @override
   Future<Object?> preview(String path, Json body) async {
+    if (path == '/customers/import/quote') {
+      final rows = prepareContacts((body['rows'] as List).map(jsonOf).toList());
+      final existing = customers
+          .expand(
+            (p) => [
+              p['phone'],
+              p['alternatePhone'],
+              ...(p['additionalPhones'] as List? ?? []),
+            ],
+          )
+          .whereType<String>()
+          .toSet();
+      final plan = [
+        for (var i = 0; i < rows.length; i++)
+          {
+            'index': i,
+            'status': !rows[i].valid
+                ? 'Invalid'
+                : [
+                    rows[i].phone,
+                    rows[i].data['alternatePhone'],
+                    ...(rows[i].data['additionalPhones'] as List? ?? []),
+                  ].any(existing.contains)
+                ? 'Existing'
+                : 'Create',
+            'data': rows[i].data,
+          },
+      ];
+      return {
+        'rows': plan,
+        'created': plan.where((r) => r['status'] == 'Create').length,
+        'skipped': plan.where((r) => r['status'] == 'Existing').length,
+        'invalid': plan.where((r) => r['status'] == 'Invalid').length,
+        'importToken': base64Encode(utf8.encode(jsonEncode(body['rows']))),
+      };
+    }
     var total = Money.zero;
     for (final l in recordsOf(body['items'])) {
       total +=
@@ -829,6 +948,12 @@ class DemoGateway implements RetailGateway {
     final interstate = body['interstate'] == true;
     final half = tax.ratio(1, 2);
     return {
+      'billToSnapshot':
+          body['billingDetails'] ??
+          customers.firstWhere(
+            (p) => p['id'] == body['customerId'],
+            orElse: () => {},
+          ),
       'supplyStateCode': body['supplyStateCode'],
       'supplyStateName': body['supplyStateCode'] == '23'
           ? 'Madhya Pradesh'
@@ -860,7 +985,65 @@ class DemoGateway implements RetailGateway {
     if (completed.containsKey(key)) return completed[key];
     final id = 'demo-${sequence++}';
     Object? result = {'id': id};
-    if (path == '/repairs') {
+    if (path == '/lenden/collection-requests') {
+      final customer = customers.firstWhere(
+        (p) => p['id'] == body['customerId'],
+      );
+      approvals.add({
+        'id': id,
+        'kind': 'CollectionAttempt',
+        'status': 'Pending',
+        'revision': 1,
+        'requesterId': user?.id,
+        'requesterName': user?.name,
+        'customerId': customer['id'],
+        'customerName': customer['name'],
+        'amount': body['amount'],
+        'reason': body['note'] ?? '',
+        'createdAtUtc': DateTime.now().toUtc().toIso8601String(),
+        'moneyPosted': false,
+      });
+      result = {'id': id, 'moneyPosted': false};
+    } else if (path.startsWith('/approvals/') &&
+        path.endsWith('/acknowledge')) {
+      final row = approvals.firstWhere((r) => r['id'] == path.split('/')[2]);
+      row.addAll({
+        'status': 'Reviewed',
+        'reviewNote': body['note'],
+        'revision': (row['revision'] as int? ?? 1) + 1,
+      });
+      result = {'id': row['id'], 'moneyPosted': false};
+    } else if (path == '/customers/import') {
+      final plan = jsonOf(await preview('/customers/import/quote', body));
+      if (body['importToken'] != plan['importToken']) {
+        throw const RetailFailure('Review the contact selection again.');
+      }
+      final added = <Json>[];
+      for (final row in recordsOf(
+        plan['rows'],
+      ).where((r) => r.text('status') == 'Create')) {
+        final person = {
+          ...row.child('data').json,
+          'id': 'demo-${sequence++}',
+          'safetyStatus': 'Clear',
+          'type': 'Customer',
+        };
+        customers.add(person);
+        added.add(person);
+      }
+      result = {...plan, 'created': added.length, 'records': added};
+    } else if (path.endsWith('/billing-profiles')) {
+      final person = customers.firstWhere((p) => p['id'] == path.split('/')[2]);
+      final data = jsonOf(body['billingDetails']),
+          profileId = base64Encode(utf8.encode(jsonEncode(data)));
+      final profiles = (person['billingProfiles'] as List? ?? [])
+          .map(jsonOf)
+          .where((p) => p['id'] != profileId)
+          .toList();
+      profiles.add({...data, 'id': profileId});
+      person['billingProfiles'] = profiles;
+      result = {'profiles': profiles};
+    } else if (path == '/repairs') {
       final person = customers.firstWhere((p) => p['id'] == body['customerId']);
       repairs.add({
         ...body,
@@ -1085,7 +1268,18 @@ class DemoGateway implements RetailGateway {
         'id': id,
         'status': 'Draft',
         'number': '',
-        'partyName': customers.first['name'],
+        'customerSnapshot': sale
+            ? customers.firstWhere(
+                (p) => p['id'] == body['customerId'],
+                orElse: () => {},
+              )
+            : null,
+        'partyName': sale
+            ? customers.firstWhere(
+                (p) => p['id'] == body['customerId'],
+                orElse: () => {},
+              )['name']
+            : customers.first['name'],
         'items': [
           for (final l in recordsOf(body['items']))
             {
@@ -1124,6 +1318,53 @@ class DemoGateway implements RetailGateway {
         }
       }
       result = doc;
+    } else if (path.startsWith('/lenden/entries/') &&
+        path.endsWith('/corrections')) {
+      final current = Record(jsonOf(await get(path))),
+          e = current.child('entry'),
+          value = parseMoney(body['amount']);
+      if (user?.owner != true || '${body['reason'] ?? ''}'.trim().isEmpty) {
+        throw const RetailFailure('Owner and reason required.');
+      }
+      if (body['expectedRevision'] != e.integer('revision') ||
+          body['expectedAccountRevision'] !=
+              current.integer('accountRevision')) {
+        throw const RetailFailure('This entry or balance changed. Reload.');
+      }
+      if (!value.isPositive || value.compareTo(current.money('applied')) < 0) {
+        throw const RetailFailure('Amount is lower than payments applied.');
+      }
+      final account = accounts.firstWhere((a) => a['id'] == e.text('partyId'));
+      final next = {
+        ...e.json,
+        'debit': value.decimal,
+        'originalAmount': value.decimal,
+        'businessDate': body['businessDate'],
+        'note': body['note'],
+        'revision': e.integer('revision') + 1,
+        'remaining': (value - current.money('applied')).decimal,
+        'lastCorrectionReason': body['reason'],
+      };
+      dueCorrections.add({
+        'id': id,
+        'entryId': e.id,
+        'before': e.json,
+        'after': next,
+        'reason': body['reason'],
+        'actorName': 'Demo owner',
+        'createdAtUtc': DateTime.now().toIso8601String(),
+      });
+      correctedDues[e.id] = next;
+      account['netBalance'] =
+          (current.money('accountBalance') + value - e.money('debit')).decimal;
+      account['revision'] = (account['revision'] as int? ?? 0) + 1;
+      account['origins'] = [
+        for (final o in recordsOf(
+          ledgerRows({}).firstWhere((a) => a['id'] == account['id'])['origins'],
+        ))
+          o.id == e.id ? next : o.json,
+      ];
+      result = {'id': e.id};
     } else if (path == '/payments' || path == '/lenden/entries') {
       final customerId = body['partyId'] ?? body['customerId'];
       var account = accounts.where((a) => a['id'] == customerId).firstOrNull;
@@ -1139,10 +1380,47 @@ class DemoGateway implements RetailGateway {
         }
       }
       if (account != null) {
-        final old = parseMoney(account['netBalance']);
         final amount = parseMoney(body['amount']);
+
+        if (recordsOf(body['allocations']).isNotEmpty) {
+          final rows = recordsOf(
+            jsonOf(await get('/customers/$customerId/open-dues'))['items'],
+          );
+          final selected = recordsOf(body['allocations']);
+          var total = Money.zero;
+          for (final a in selected) {
+            final e = rows.where((e) => e.id == a.text('entryId')).firstOrNull;
+            if (e == null ||
+                a.money('amount').compareTo(e.money('remaining')) > 0) {
+              throw StateError('Selected due changed');
+            }
+            total += a.money('amount');
+          }
+          if (total != amount) {
+            throw StateError('Selected amounts must equal the total payment');
+          }
+          account['origins'] = [
+            for (final e in rows)
+              {
+                ...e.json,
+                'remaining':
+                    (e.money('remaining') -
+                            selected
+                                .where((a) => a.text('entryId') == e.id)
+                                .fold(
+                                  Money.zero,
+                                  (n, a) => n + a.money('amount'),
+                                ))
+                        .decimal,
+              },
+          ];
+        }
+      }
+      if (account != null) {
+        final old = parseMoney(account['netBalance']),
+            value = parseMoney(body['amount']);
         account['netBalance'] =
-            (path == '/lenden/entries' ? old + amount : old - amount).decimal;
+            (path == '/lenden/entries' ? old + value : old - value).decimal;
       }
       payments.add({
         ...body,
@@ -1151,12 +1429,71 @@ class DemoGateway implements RetailGateway {
         'partyName': account?['name'] ?? 'Demo contact',
       });
       result = id;
+    } else if (RegExp(r'^/lenden/followups/[^/]+$').hasMatch(path)) {
+      final row = ledgerFollowups.firstWhere(
+        (n) => n['id'] == path.split('/')[3],
+      );
+      if (user?.owner != true ||
+          body['expectedRevision'] != (row['revision'] ?? 0)) {
+        throw const RetailFailure(
+          'Only the owner may update the current note.',
+        );
+      }
+      dueCorrections.add({
+        'id': id,
+        'kind': 'LenDenNote',
+        'before': Json.from(row),
+        'reason': body['reason'],
+      });
+      row['note'] = body['note'];
+      row['revision'] = (row['revision'] as int? ?? 0) + 1;
+      result = {'id': row['id']};
+    } else if (RegExp(r'^/lenden/entries/[^/]+/note$').hasMatch(path)) {
+      final entryId = path.split('/')[3];
+      final detail = Record(
+            jsonOf(await get('/lenden/entries/$entryId/corrections')),
+          ),
+          e = detail.child('entry');
+      if (user?.owner != true ||
+          body['expectedRevision'] != e.integer('revision')) {
+        throw const RetailFailure(
+          'Only the owner may update the current note.',
+        );
+      }
+      final updated = {
+        ...e.json,
+        'note': body['note'],
+        'revision': e.integer('revision') + 1,
+      };
+      correctedDues[entryId] = updated;
+      final account = accounts.firstWhere((a) => a['id'] == e.text('partyId'));
+      account['origins'] = [
+        for (final o in recordsOf(
+          ledgerRows({}).firstWhere((a) => a['id'] == account['id'])['origins'],
+        ))
+          o.id == entryId ? updated : o.json,
+      ];
+      result = {'id': entryId};
     } else if (path == '/expenses') {
       expenses.add({...body, 'id': id});
       result = id;
     } else if (path == '/users/') {
-      staff.add({...body, 'id': id, 'isActive': true});
+      final safe = Json.from(body)..remove('password');
+      staff.add({
+        ...safe,
+        'id': id,
+        'isActive': true,
+        'requiresPasswordChange': true,
+      });
       result = id;
+    } else if (RegExp(r'^/users/[^/]+/password$').hasMatch(path)) {
+      final member = staff.firstWhere((s) => s['id'] == path.split('/')[2]);
+      member['requiresPasswordChange'] = true;
+      result = {'id': member['id']};
+    } else if (path.startsWith('/users/') && path.endsWith('/access')) {
+      final member = staff.firstWhere((s) => s['id'] == path.split('/')[2]);
+      member.addAll(body);
+      result = {'id': member['id']};
     } else if (path == '/lenden/imports/validate') {
       result = {
         'id': id,
@@ -1171,11 +1508,19 @@ class DemoGateway implements RetailGateway {
         'preview': [],
       };
     } else if (path == '/lenden/followups') {
+      ledgerFollowups.add({
+        ...body,
+        'id': id,
+        'revision': 0,
+        'createdAtUtc': DateTime.now().toIso8601String(),
+      });
       result = id;
     } else if (method == 'PUT' && path.startsWith('/customers/')) {
       final person = customers.firstWhere((p) => p['id'] == path.split('/')[2]);
       person.addAll(
-        path.endsWith('/safety') ? {'safetyStatus': body['status']} : body,
+        path.endsWith('/safety')
+            ? {'safetyStatus': body['status'], 'safetyNote': body['reason']}
+            : body,
       );
       for (final a in accounts.where((a) => a['id'] == person['id'])) {
         a.addAll({

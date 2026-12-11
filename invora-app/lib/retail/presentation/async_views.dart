@@ -7,43 +7,108 @@ import 'design.dart';
 class ResourceView extends StatefulWidget {
   final Future<Object?> Function() load;
   final Widget Function(BuildContext, Object?, VoidCallback) builder;
-  const ResourceView({super.key, required this.load, required this.builder});
+
+  /// Refresh data without replacing the screen's scroll/form/expansion state.
+  final Object? refreshToken;
+  const ResourceView({
+    super.key,
+    required this.load,
+    required this.builder,
+    this.refreshToken,
+  });
   @override
   State<ResourceView> createState() => _ResourceViewState();
 }
 
 class _ResourceViewState extends State<ResourceView> {
   late Future<Object?> request;
+  Object? lastValue;
+  bool hasValue = false;
   @override
   void initState() {
     super.initState();
-    request = widget.load();
+    request = Future.sync(widget.load);
   }
 
-  void refresh() => setState(() => request = widget.load());
+  void refresh() {
+    if (!mounted) return;
+    final next = Future.sync(widget.load);
+    setState(() {
+      request = next;
+    });
+  }
+
+  @override
+  void didUpdateWidget(ResourceView old) {
+    super.didUpdateWidget(old);
+    if (old.refreshToken != widget.refreshToken) refresh();
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<Object?>(
     future: request,
     builder: (context, r) {
-      if (r.connectionState != ConnectionState.done) {
+      final waiting = r.connectionState != ConnectionState.done;
+      if (!waiting && !r.hasError) {
+        lastValue = r.data;
+        hasValue = true;
+      }
+      if (!hasValue && waiting) {
         return const Center(child: CircularProgressIndicator());
       }
-      if (r.hasError) {
-        return Center(
-          child: SingleChildScrollView(
-            child: Empty(
-              title: 'Could not load this page',
-              message: failureMessage(r.error!),
-              icon: Icons.cloud_off_outlined,
-              action: FilledButton(
-                onPressed: refresh,
-                child: const Text('Try again'),
+      final failure = r.hasError
+          ? Center(
+              child: SingleChildScrollView(
+                child: Empty(
+                  title: hasValue
+                      ? 'Could not refresh this page'
+                      : 'Could not load this page',
+                  message: failureMessage(r.error!),
+                  icon: Icons.cloud_off_outlined,
+                  action: FilledButton(
+                    onPressed: refresh,
+                    child: const Text('Try again'),
+                  ),
+                ),
+              ),
+            )
+          : null;
+      if (!hasValue) return failure!;
+      // Keep the child mounted even on a failed refresh. Stale data is visible
+      // but cannot be acted on until the retry succeeds.
+      return Stack(
+        fit: StackFit.passthrough,
+        children: [
+          IgnorePointer(
+            ignoring: waiting || r.hasError,
+            child: ExcludeFocus(
+              excluding: waiting || r.hasError,
+              child: ExcludeSemantics(
+                excluding: waiting || r.hasError,
+                child: Opacity(
+                  opacity: waiting || r.hasError ? 0.6 : 1,
+                  child: widget.builder(context, lastValue, refresh),
+                ),
               ),
             ),
           ),
-        );
-      }
-      return widget.builder(context, r.data, refresh);
+          if (waiting)
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+          if (failure != null)
+            Positioned.fill(
+              child: ColoredBox(
+                color: Theme.of(context).colorScheme.surface
+                    .withValues(alpha: .94),
+                child: failure,
+              ),
+            ),
+        ],
+      );
     },
   );
 }
@@ -53,8 +118,13 @@ class PagedRecords extends StatefulWidget {
   final String path, searchLabel, emptyTitle;
   final Json filters;
   final bool searchable;
+  final Object? refreshToken;
+  final String? searchValue;
   final ValueChanged<String>? onSearchChanged;
   final List<Widget> header;
+
+  /// Page-scoped controls share the same loading/error guard as record actions.
+  final Widget Function(BuildContext, List<Record>, bool)? pageActions;
   final Widget Function(BuildContext, Record, VoidCallback) row;
   const PagedRecords({
     super.key,
@@ -62,9 +132,12 @@ class PagedRecords extends StatefulWidget {
     required this.path,
     required this.row,
     this.searchable = true,
+    this.refreshToken,
+    this.searchValue,
     this.onSearchChanged,
     this.filters = const {},
     this.header = const [],
+    this.pageActions,
     this.searchLabel = 'Search',
     this.emptyTitle = 'No matching records',
   });
@@ -74,19 +147,28 @@ class PagedRecords extends StatefulWidget {
 
 class _PagedRecordsState extends State<PagedRecords> {
   late ListModel model;
+  late final searchInput = TextEditingController(
+    text: widget.searchValue ?? widget.filters['search']?.toString() ?? '',
+  );
+  final scroll = ScrollController();
+  Json get effectiveFilters => {
+    ...widget.filters,
+    if (widget.searchable) 'search': searchInput.text,
+  };
   int seenRevision = 0, seenRefreshRevision = 0;
   String seenBranch = "";
   void workspaceChanged() {
     final changed =
         seenRevision != widget.workspace.revision ||
         seenBranch != widget.workspace.branchId;
+    final branchChanged = seenBranch != widget.workspace.branchId;
     if (!changed && seenRefreshRevision == widget.workspace.refreshRevision) {
       return;
     }
     seenRevision = widget.workspace.revision;
     seenRefreshRevision = widget.workspace.refreshRevision;
     seenBranch = widget.workspace.branchId;
-    if (changed) model.page = 1;
+    if (branchChanged) model.page = 1;
     model.load();
   }
 
@@ -97,17 +179,38 @@ class _PagedRecordsState extends State<PagedRecords> {
     seenRevision = widget.workspace.revision;
     seenBranch = widget.workspace.branchId;
     widget.workspace.addListener(workspaceChanged);
-    model = ListModel(widget.workspace, widget.path, filters: widget.filters)
+    model = ListModel(widget.workspace, widget.path, filters: effectiveFilters)
       ..load();
   }
 
   @override
   void didUpdateWidget(PagedRecords old) {
     super.didUpdateWidget(old);
-    if (old.path != widget.path ||
-        old.filters.toString() != widget.filters.toString()) {
-      model.filters = widget.filters;
+    final searchChanged =
+        widget.searchValue != null && widget.searchValue != searchInput.text;
+    if (searchChanged) searchInput.text = widget.searchValue!;
+    if (old.path != widget.path || old.workspace != widget.workspace) {
+      old.workspace.removeListener(workspaceChanged);
+      final size = model.size;
+      model.dispose();
+      if (old.workspace != widget.workspace) {
+        searchInput.text =
+            widget.searchValue ?? widget.filters['search']?.toString() ?? '';
+      }
+      seenRevision = widget.workspace.revision;
+      seenRefreshRevision = widget.workspace.refreshRevision;
+      seenBranch = widget.workspace.branchId;
+      widget.workspace.addListener(workspaceChanged);
+      model =
+          ListModel(widget.workspace, widget.path, filters: effectiveFilters)
+            ..size = size
+            ..load();
+    } else if (old.filters.toString() != widget.filters.toString() ||
+        searchChanged) {
+      model.filters = effectiveFilters;
       model.page = 1;
+      model.load();
+    } else if (old.refreshToken != widget.refreshToken) {
       model.load();
     }
   }
@@ -116,6 +219,8 @@ class _PagedRecordsState extends State<PagedRecords> {
   void dispose() {
     widget.workspace.removeListener(workspaceChanged);
     model.dispose();
+    searchInput.dispose();
+    scroll.dispose();
     super.dispose();
   }
 
@@ -131,6 +236,7 @@ class _PagedRecordsState extends State<PagedRecords> {
             return model.lastLoad;
           },
           child: CustomScrollView(
+            controller: scroll,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               SliverPadding(
@@ -142,6 +248,7 @@ class _PagedRecordsState extends State<PagedRecords> {
                       ...widget.header,
                       if (widget.searchable)
                         TextField(
+                          controller: searchInput,
                           onChanged: (value) {
                             model.search(value);
                             widget.onSearchChanged?.call(value);
@@ -218,6 +325,14 @@ class _PagedRecordsState extends State<PagedRecords> {
                         ),
                       if (model.loading)
                         const LinearProgressIndicator(minHeight: 2),
+                      if (widget.pageActions != null)
+                        widget.pageActions!(
+                          context,
+                          model.data.items,
+                          model.hasLoaded &&
+                              !model.loading &&
+                              model.error == null,
+                        ),
                       const SizedBox(height: 8),
                     ],
                   ),

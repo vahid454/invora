@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { money, decimal, quote, openOrigins, csv } from "../src/core.js";
+import {
+  money,
+  decimal,
+  quote,
+  openOrigins,
+  csv,
+  MIRROR_SCHEMA_VERSION,
+} from "../src/core.js";
 import {
   seal,
   mirrorIsCurrent,
@@ -388,7 +395,7 @@ test("a matching financial revision still refreshes an outdated reporting schema
       {
         sheets: "synced",
         lastMirroredRevision: 10,
-        mirrorSchemaVersion: "3.10",
+        mirrorSchemaVersion: MIRROR_SCHEMA_VERSION,
       },
       10,
     ),
@@ -399,7 +406,7 @@ test("a matching financial revision still refreshes an outdated reporting schema
       {
         sheets: "failed",
         lastMirroredRevision: 10,
-        mirrorSchemaVersion: "3.10",
+        mirrorSchemaVersion: MIRROR_SCHEMA_VERSION,
       },
       10,
     ),
@@ -407,7 +414,11 @@ test("a matching financial revision still refreshes an outdated reporting schema
   );
   assert.equal(
     mirrorIsCurrent(
-      { sheets: "synced", lastMirroredRevision: 9, mirrorSchemaVersion: "3.10" },
+      {
+        sheets: "synced",
+        lastMirroredRevision: 9,
+        mirrorSchemaVersion: MIRROR_SCHEMA_VERSION,
+      },
       10,
     ),
     false,

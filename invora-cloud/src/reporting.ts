@@ -106,19 +106,25 @@ export function exportRecordRows(path: string, rows: Row[]): Row[] {
       Number: r.number,
       Status: r.status,
       "Customer / supplier":
-        r.customerSnapshot?.name ??
-        r.supplierSnapshot?.name ??
-        r.partySnapshot?.name ??
-        r.customerName ??
+        r.billToSnapshot?.businessName ||
+        r.billToSnapshot?.name ||
+        r.customerSnapshot?.name ||
+        r.supplierSnapshot?.name ||
+        r.partySnapshot?.name ||
+        r.customerName ||
         r.supplierName,
       Phone:
+        r.billToSnapshot?.phone ??
         r.customerSnapshot?.phone ??
         r.supplierSnapshot?.phone ??
         r.partySnapshot?.phone,
       Address:
+        r.billToSnapshot?.address ??
         r.customerSnapshot?.address ??
         r.supplierSnapshot?.address ??
         r.partySnapshot?.address,
+      "Account customer": r.customerSnapshot?.name ?? r.customerName,
+      "Bill to GSTIN": r.billToSnapshot?.gstin ?? r.customerSnapshot?.gstin,
       Items: (r.items ?? [])
         .map(
           (l: Row) =>
