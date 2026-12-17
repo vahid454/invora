@@ -124,9 +124,76 @@ class _OverviewPageState extends State<OverviewPage> {
     ),
     builder: (c, raw, reload) {
       final r = Record(jsonOf(raw));
+      final canSell = w.can('sales.create');
+      final canPurchase = w.can('purchase.create');
+      final canScan = canSell && w.can('inventory.view');
+      final secondaryActionStyle = OutlinedButton.styleFrom(
+        foregroundColor: Colors.white,
+        side: const BorderSide(color: Color(0xFF9ABFB6)),
+      );
+      final saleAction = OutlinedButton.icon(
+        style: secondaryActionStyle,
+        onPressed: widget.sell,
+        icon: const Icon(Icons.point_of_sale_outlined),
+        label: const Text('New sale'),
+      );
+      final purchaseAction = OutlinedButton.icon(
+        style: secondaryActionStyle,
+        onPressed: () => navigate(c, PurchaseEditor(w: w)),
+        icon: const Icon(Icons.move_to_inbox_outlined),
+        label: const Text('Purchase'),
+      );
+      final transactionActions = canSell && canPurchase
+          ? Pair(compact: true, first: saleAction, second: purchaseAction)
+          : canSell
+          ? saleAction
+          : purchaseAction;
+      final scanAction = FilledButton.icon(
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFFB5F2DD),
+          foregroundColor: const Color(0xFF123E34),
+        ),
+        onPressed: () => scanForSale(c, w),
+        icon: const Icon(Icons.qr_code_scanner_rounded),
+        label: const Text('Scan & bill'),
+      );
+
       return BodyList(
         maxWidth: Ui.maxContent,
         children: [
+          if (canSell || canPurchase) ...[
+            DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(Ui.radius),
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF123E34), Color(0xFF115B54)],
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: canScan
+                    ? LayoutBuilder(
+                        builder: (context, box) => box.maxWidth >= 600
+                            ? Pair(
+                                first: scanAction,
+                                second: transactionActions,
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  scanAction,
+                                  const SizedBox(height: 8),
+                                  transactionActions,
+                                ],
+                              ),
+                      )
+                    : transactionActions,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           ShortcutGrid(
             actions: [
               if (w.can('inventory.adjust'))
@@ -162,37 +229,7 @@ class _OverviewPageState extends State<OverviewPage> {
                 ),
             ],
           ),
-          const SizedBox(height: 12),
-          if (w.can('sales.create') && w.can('inventory.view')) ...[
-            FilledButton.icon(
-              onPressed: () => scanForSale(c, w),
-              icon: const Icon(Icons.qr_code_scanner_rounded),
-              label: const Text('Scan & bill'),
-            ),
-            const SizedBox(height: 10),
-          ],
-          Pair(
-            compact: true,
-            first: w.can('sales.create')
-                ? OutlinedButton.icon(
-                    onPressed: widget.sell,
-                    icon: const Icon(Icons.remove_circle_outline),
-                    label: const Text('New sale'),
-                  )
-                : const SizedBox.shrink(),
-            second: w.can('purchase.create')
-                ? OutlinedButton.icon(
-                    onPressed: () => navigate(c, PurchaseEditor(w: w)),
-                    icon: const Icon(Icons.add_circle_outline),
-                    label: const Text('Purchase'),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          const SizedBox(height: 16),
-          const PageIntro(
-            title: 'Statistics',
-            subtitle: 'A clear picture of your shop.',
-          ),
+          const Section('Statistics'),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
