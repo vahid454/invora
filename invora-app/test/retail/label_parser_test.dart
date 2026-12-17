@@ -2,6 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_plaza/retail/scanning/label_parser.dart';
 
 void main() {
+  test(
+    'inline labels keep product name, colour and printed description separate',
+    () {
+      final label = parseDeviceLabel(
+        'Brand: Apple Device Name: iPhone 16 Pro Colour: Desert Titanium '
+        'RAM/ROM: 8 GB / 1 TB Description: Unlocked handset SN: 001ABC '
+        'IMEI 1: 490154203237518',
+      );
+      expect(label.get('name'), 'iPhone 16 Pro');
+      expect(label.get('color'), 'Desert Titanium');
+      expect(label.get('description'), 'Unlocked handset');
+      expect(label.get('ram'), '8 GB');
+      expect(label.get('storage'), '1 TB');
+      expect(label.get('serial'), '001ABC');
+      expect(label.get('imei1'), '490154203237518');
+    },
+  );
   test('decoded identities survive OCR disagreement while explicit same-pair IMEI labels restore order', () {
     final read = reconcileLabelCapture(
       const DeviceLabel({'imei1': '490154203237518'}),

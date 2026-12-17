@@ -316,14 +316,19 @@ app.use(async (req, res) => {
                     ),
                   )
               : [];
-            return pdf(
-              path.startsWith("/invoices/")
+            const title = path.startsWith("/invoices/")
                 ? row.sellerSnapshot?.gstRegistered
                   ? row.sellerSnapshot?.compositionDealer
                     ? "Bill of Supply"
                     : "Tax Invoice"
                   : "Invoice"
-                : "Credit Note",
+                : "Credit Note";
+            if (path.startsWith("/invoices/") && q.paper === "80mm") {
+              const { thermalInvoice } = await import("./invoice-document.js");
+              return thermalInvoice(title, row.sellerSnapshot, row);
+            }
+            return pdf(
+              title,
               row.sellerSnapshot,
               row.items.map((r: Row) => ({
                 ...r,

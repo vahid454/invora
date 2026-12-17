@@ -70,6 +70,7 @@ class _LabelCaptureState extends State<LabelCapturePage> {
     'ram': 'RAM',
     'storage': 'ROM / Storage',
     'color': 'Colour',
+    'description': 'Printed description',
     'imei1': 'IMEI 1',
     'imei2': 'IMEI 2',
     'serial': 'Serial number',
@@ -100,7 +101,11 @@ class _LabelCaptureState extends State<LabelCapturePage> {
   }
 
   Future<void> recover() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (widget.initial != null ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
     try {
       final lost = await ImagePicker().retrieveLostData();
       if (lost.files?.isNotEmpty == true && mounted) {
@@ -195,6 +200,7 @@ class _LabelCaptureState extends State<LabelCapturePage> {
       }
       warnings = value.warnings;
       reviewed = value.hasFacts;
+      error = null;
       if (!reviewed) error = 'No usable item details were found. Move closer to the printed label or enter them manually.';
     });
   }

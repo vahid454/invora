@@ -26,9 +26,45 @@ import 'package:smart_plaza/retail/scanning/batch_receive.dart';
 import 'api_gateway_test.dart' show MemoryVault;
 
 void main() {
-  for (final width in [360.0, 480.0, 800.0]) {
+  testWidgets(
+    'keyboard scanner adds distinct devices without restarting the batch',
+    (t) async {
+      final batch = DeviceBatch(expected: 2);
+      await t.pumpWidget(
+        MaterialApp(
+          home: BatchReceivePage(model: 'Test phone', batch: batch),
+        ),
+      );
+      await t.tap(find.text('External scanner'));
+      await t.pumpAndSettle();
+      final input = find.widgetWithText(TextField, 'Scan the next device');
+      for (final code in [
+        '490154203237518',
+        '490154203237518',
+        '356789012345686',
+      ]) {
+        await t.enterText(input, code);
+        await t.testTextInput.receiveAction(TextInputAction.done);
+        await t.pumpAndSettle();
+      }
+      expect(batch.items.map(batch.identity), [
+        '490154203237518',
+        '356789012345686',
+      ]);
+      expect(find.text('Use 2 / 2 reviewed devices'), findsOneWidget);
+    },
+  );
+  for (final setting in [
+    (360.0, false),
+    (480.0, false),
+    (800.0, false),
+    (360.0, true),
+    (800.0, true),
+    (1440.0, true),
+  ]) {
+    final width = setting.$1, dark = setting.$2;
     testWidgets(
-      'every rebuilt module renders at width $width with scaled text',
+      'every rebuilt module renders at width $width with scaled text dark $dark',
       (t) async {
         t.view.physicalSize = Size(width, 900);
         t.view.devicePixelRatio = 1;
@@ -118,7 +154,7 @@ void main() {
         for (final page in pages) {
           await t.pumpWidget(
             MaterialApp(
-              theme: Pro.theme,
+              theme: dark ? Pro.darkTheme : Pro.theme,
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(context)
                     .copyWith(textScaler: TextScaler.linear(1.3)),

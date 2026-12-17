@@ -1,3 +1,5 @@
+> Latest client release: [Invora 3.14.0](invora-3.14-release.md) modernizes shared UI, adds light/dark/system appearance, responsive desktop POS/tables/navigation and existing-data charts. See the [full verification and rollback report](invora-ui-modernization.md). No backend, API or data migration is part of this release.
+
 > Latest UI update: [Invora 3.13.12 build 39](invora-3.13.12-build39.md) makes staff collection request buttons compact on narrow phones. [Build 38](invora-3.13.12-build38.md) accepts date-only LenDen promises, retains earlier notes and uses only the Shop management heading.
 
 > Current update: [Invora 3.13.12 build 36](invora-3.13.12-build36.md) uses invora-shop.web.app, adds an explicit per-staff collection switch, permits staff follow-ups without collection access and improves owner activity/attention. This supersedes earlier owner-only collection descriptions below.

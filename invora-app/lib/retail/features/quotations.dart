@@ -17,6 +17,24 @@ class QuotationsPage extends StatelessWidget {
     body: PagedRecords(
       workspace: w,
       path: '/quotations',
+      desktopColumns: const [
+        'Quotation',
+        'Customer',
+        'Original date',
+        'Status',
+        'Total',
+      ],
+      desktopCells: (r) => [
+        r.text('number'),
+        r.text('customerName'),
+        displayDate(r.text('businessDate')),
+        r.text('status'),
+        inr(r.money('total')),
+      ],
+      onDesktopOpen: (c, r, reload) async {
+        await navigate(c, QuotationDetail(w: w, id: r.id));
+        reload();
+      },
       searchLabel: 'Customer, phone or quotation',
       header: [
         if (w.can('sales.create'))
@@ -95,8 +113,8 @@ class QuotationDetail extends StatelessWidget {
                     children: [
                       Text(
                         l.text('description'),
-                        style: const TextStyle(
-                          color: Pro.ink,
+                        style: TextStyle(
+                          color: Pro.text(context),
                           fontWeight: FontWeight.w700,
                         ),
                       ),

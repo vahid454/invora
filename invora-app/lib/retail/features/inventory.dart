@@ -5,6 +5,7 @@ import '../application/workspace.dart';
 import '../domain/records.dart';
 import '../domain/gateway.dart' show RetailFailure;
 import '../presentation/design.dart';
+import '../presentation/retail_components.dart';
 import '../scanning/scan_input.dart';
 import '../presentation/async_views.dart';
 import '../presentation/documents.dart';
@@ -116,21 +117,27 @@ class _InventoryPageState extends State<InventoryPage> {
     if (mounted) setState(() => refresh++);
   }
 
-  Future<void> select(Record row) async {
+  Future<void> select(Record row, {Record? scannedProduct}) async {
     if (selecting) return;
     setState(() => selecting = true);
     try {
-      final model = mode == 'Products';
-      final unit = !model && row.text('kind') == 'unit';
+      final unit = row.text('kind') == 'unit';
+      final model = !unit && scannedProduct == null && mode == 'Products';
+      if (unit && !widget.choosing) {
+        await navigate(context, DeviceDetail(w: widget.w, id: row.id));
+        if (mounted) setState(() => refresh++);
+        return;
+      }
       final product = model
           ? row
-          : Record(
-              jsonOf(
-                await widget.w.api.get(
-                  '/products/${row.text('productVariantId')}',
-                ),
-              ),
-            );
+          : scannedProduct ??
+                Record(
+                  jsonOf(
+                    await widget.w.api.get(
+                      '/products/${row.text('productVariantId')}',
+                    ),
+                  ),
+                );
       if (!mounted) return;
       if (widget.choosing) {
         if (!model && row.text('status') != 'InStock') {
@@ -141,8 +148,6 @@ class _InventoryPageState extends State<InventoryPage> {
           context,
           StockSelection(product, row, unit ? row.id : null),
         );
-      } else if (unit) {
-        await navigate(context, DeviceDetail(w: widget.w, id: row.id));
       } else if (model) {
         await navigate(context, ProductEditor(w: widget.w, original: product));
       } else {
@@ -160,7 +165,10 @@ class _InventoryPageState extends State<InventoryPage> {
   }
 
   Future<void> scanItem() async {
-    final input = await readItem(context, scan);
+    final input = await readItem(
+      context,
+      (c) => scan(c, allowBoxPayload: true),
+    );
     if (input == null || !mounted) return;
     final code = input.code;
     if (code.isEmpty && input.label != null) {
@@ -186,17 +194,23 @@ class _InventoryPageState extends State<InventoryPage> {
         ),
       );
       if (!mounted) return;
+      final scannedProduct = result.child('product');
       if (result.text('kind') == 'unit') {
-        await select(Record({...result.child('unit').json, 'kind': 'unit'}));
+        await select(
+          Record({...result.child('unit').json, 'kind': 'unit'}),
+          scannedProduct: scannedProduct.id.isEmpty ? null : scannedProduct,
+        );
         return;
       }
-      final p = Record(
-        jsonOf(
-          await widget.w.api.get(
-            '/products/${result.text('productVariantId')}',
-          ),
-        ),
-      );
+      final p = scannedProduct.id.isNotEmpty
+          ? scannedProduct
+          : Record(
+              jsonOf(
+                await widget.w.api.get(
+                  '/products/${result.text('productVariantId')}',
+                ),
+              ),
+            );
       if (!mounted) return;
       if (p.flag('serialized')) {
         toast(context, 'Scan the individual device IMEI or serial label.');
@@ -204,7 +218,7 @@ class _InventoryPageState extends State<InventoryPage> {
       }
       final raw = await widget.w.api.get(
         '/inventory/stock',
-        query: widget.w.query({'search': p.id, 'availableOnly': true}),
+        query: widget.w.query({'productVariantId': p.id, 'availableOnly': true}),
       );
       final row = recordsOf(jsonOf(raw)['items'])
           .where((r) => r.text('productVariantId') == p.id)
@@ -214,7 +228,7 @@ class _InventoryPageState extends State<InventoryPage> {
         toast(context, 'No available quantity for this item. Add stock first.');
         return;
       }
-      await select(row);
+      await select(row, scannedProduct: p);
     } catch (e) {
       if (!mounted) return;
       if (e is RetailFailure &&
@@ -408,6 +422,37 @@ class _InventoryPageState extends State<InventoryPage> {
           ? '/inventory/groups'
           : '/inventory/stock',
       filters: filters,
+      desktopColumns: mode == 'Grouped'
+          ? null
+          : const [
+              'Item',
+              'IMEI / serial / SKU',
+              'Stock / tracking',
+              'Purchase',
+              'Selling price',
+            ],
+      desktopCells: (r) => [
+        r.text('description', r.name),
+        r.strings('identifiers').isEmpty
+            ? r.text('sku')
+            : r.strings('identifiers').join(' / '),
+        mode == 'Products'
+            ? (r.flag('serialized')
+                  ? 'Individually tracked'
+                  : 'Quantity tracked')
+            : r.text('kind') == 'quantity'
+            ? '${r.integer('quantity')} in stock'
+            : statusLabel(r.text('status')),
+        (r.optionalMoney('purchaseValue') ?? r.optionalMoney('cost')) == null
+            ? '—'
+            : inr(
+                (r.optionalMoney('purchaseValue') ?? r.optionalMoney('cost'))!,
+              ),
+        r.optionalMoney('sellingPrice') == null
+            ? '—'
+            : inr(r.money('sellingPrice')),
+      ],
+      onDesktopOpen: (c, r, reload) => select(r),
       onSearchChanged: (v) => search = v,
       searchLabel: 'Name, IMEI, serial or barcode',
       header: [
@@ -529,7 +574,7 @@ class _InventoryPageState extends State<InventoryPage> {
                       ),
                       title: Text(
                         r.name,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontWeight: FontWeight.w800,
                           color: Pro.blue,
                         ),
@@ -542,7 +587,7 @@ class _InventoryPageState extends State<InventoryPage> {
                               r.text('brand'),
                               r.text('sku'),
                             ].where((v) => v.isNotEmpty).join(' · '),
-                            style: const TextStyle(fontSize: 12),
+                            style: TextStyle(fontSize: 12),
                           ),
                           const SizedBox(height: 6),
                           Text(
@@ -667,10 +712,10 @@ class InventoryTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 11),
       child: Material(
-        color: Colors.white,
+        color: Pro.surface(context),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: Pro.line),
+          side: BorderSide(color: Pro.border(context)),
         ),
         child: InkWell(
           onTap: onTap,
@@ -687,7 +732,7 @@ class InventoryTile extends StatelessWidget {
                       width: 44,
                       height: 48,
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF0F4FF),
+                        color: Pro.tint(context),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Icon(
@@ -707,10 +752,10 @@ class InventoryTile extends StatelessWidget {
                         children: [
                           Text(
                             row.text('description', row.name),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w700,
-                              color: Pro.ink,
+                              color: Pro.text(context),
                             ),
                           ),
                           const SizedBox(height: 5),
@@ -718,15 +763,15 @@ class InventoryTile extends StatelessWidget {
                             row.strings('identifiers').isEmpty
                                 ? row.text('sku')
                                 : row.strings('identifiers').join(' · '),
-                            style: const TextStyle(fontSize: 11),
+                            style: TextStyle(fontSize: 11),
                           ),
                         ],
                       ),
                     ),
-                    const Icon(
+                    Icon(
                       Icons.chevron_right_rounded,
                       size: 18,
-                      color: Pro.muted,
+                      color: Pro.secondary(context),
                     ),
                   ],
                 ),
@@ -748,18 +793,18 @@ class InventoryTile extends StatelessWidget {
                     if (value != null)
                       Text(
                         'Purchase ${inr(value)}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: Pro.ink,
+                          color: Pro.text(context),
                         ),
                       ),
                     if (product)
                       Text(
                         inr(row.money('sellingPrice')),
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontWeight: FontWeight.w700,
-                          color: Pro.ink,
+                          color: Pro.text(context),
                         ),
                       ),
                   ],
@@ -816,7 +861,7 @@ class DeviceDetail extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   for (final code in unit.strings('identifiers'))
-                    Text(code, style: const TextStyle(fontSize: 13)),
+                    Text(code, style: TextStyle(fontSize: 13)),
                   const Divider(),
                   KeyValue(
                     'RAM / storage',
@@ -835,6 +880,11 @@ class DeviceDetail extends StatelessWidget {
                     '${state.text('hsn')} · ${state.text('rate')}%',
                   ),
                   KeyValue('Colour', state.text('color')),
+                  if (unit.text('printedDescription').isNotEmpty)
+                    KeyValue(
+                      'Printed description',
+                      unit.text('printedDescription'),
+                    ),
                   KeyValue('Condition', state.text('condition')),
                   if (state.json['batteryHealth'] != null)
                     KeyValue(
@@ -941,7 +991,7 @@ class DeviceDetail extends StatelessWidget {
                     children: [
                       Text(
                         h.text('reason'),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                        style: TextStyle(fontWeight: FontWeight.w700),
                       ),
                       Text(
                         '${h.text('actor')} · ${displayDate(h.text('createdAtUtc'))}',
@@ -1107,16 +1157,17 @@ class ProductStockDetail extends StatelessWidget {
     title: 'Item details',
     body: ResourceView(
       load: () async {
-        final model = await w.api.get('/products/${product.id}');
-        final rows = PageResult.from(
-          await w.api.get(
+        final [model, inventory] = await Future.wait([
+          w.api.get('/products/${product.id}'),
+          w.api.get(
             '/inventory/stock',
             query: w.query({
               'productVariantId': product.id,
               'stockKind': 'quantity',
             }),
           ),
-        );
+        ]);
+        final rows = PageResult.from(inventory);
         return {
           'model': model,
           'stock': rows.items.firstOrNull?.json ?? stock.json,
@@ -1138,6 +1189,8 @@ class ProductStockDetail extends StatelessWidget {
                   ),
                   KeyValue('Category', model.text('category')),
                   KeyValue('Brand', model.text('brand')),
+                  if (model.text('printedDescription').isNotEmpty)
+                    KeyValue('Printed description', model.text('printedDescription')),
                   KeyValue('HSN', model.text('hsn')),
                   KeyValue('GST rate', '${model.text('rate')}%'),
                   KeyValue('Selling price', inr(model.money('sellingPrice'))),
@@ -1732,11 +1785,12 @@ class _CatalogAddPageState extends State<CatalogAddPage> {
   );
 }
 
-Future<String?> scan(BuildContext context) =>
-    navigate<String>(context, const ScanPage());
+Future<String?> scan(BuildContext context, {bool allowBoxPayload = false}) =>
+    navigate<String>(context, ScanPage(allowBoxPayload: allowBoxPayload));
 
 class ScanPage extends StatefulWidget {
-  const ScanPage({super.key});
+  final bool allowBoxPayload;
+  const ScanPage({super.key, this.allowBoxPayload = false});
   @override
   State<ScanPage> createState() => _ScanPageState();
 }
@@ -1747,7 +1801,8 @@ class _ScanPageState extends State<ScanPage> {
   bool found = false;
   void accept(String value) {
     final code = value.trim();
-    if (!found && code.isNotEmpty && code.length <= 250) {
+    final limit = widget.allowBoxPayload ? 10000 : 250;
+    if (!found && code.isNotEmpty && code.length <= limit) {
       found = true;
       Navigator.pop(context, code);
     }
@@ -1795,34 +1850,45 @@ class _ScanPageState extends State<ScanPage> {
           ),
         ),
         Expanded(
-          child: MobileScanner(
-            controller: controller,
-            onDetect: (capture) {
-              final codes = capture.barcodes
-                  .map((b) => b.rawValue)
-                  .whereType<String>()
-                  .where((s) => s.trim().isNotEmpty)
-                  .toList();
-              final code =
-                  codes.where((s) => s.startsWith('INVORA:')).firstOrNull ??
-                  codes
-                      .where((s) => RegExp(r'^\d{15}$').hasMatch(s))
-                      .firstOrNull ??
-                  codes
-                      .where(
-                        (s) => !RegExp(
-                          r'^https?://',
-                          caseSensitive: false,
-                        ).hasMatch(s),
-                      )
-                      .firstOrNull;
-              if (code != null) accept(code);
-            },
-            errorBuilder: (ctx, error) => const Empty(
-              title: 'Camera unavailable',
-              message: 'Allow camera permission in Android settings, or go back and enter the code manually.',
-              icon: Icons.no_photography_outlined,
-            ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              MobileScanner(
+                controller: controller,
+                onDetect: (capture) {
+                  final codes = capture.barcodes
+                      .map((b) => b.rawValue)
+                      .whereType<String>()
+                      .where((s) => s.trim().isNotEmpty)
+                      .toList();
+                  final code =
+                      codes.where((s) => s.startsWith('INVORA:')).firstOrNull ??
+                      (widget.allowBoxPayload
+                          ? codes
+                                .where((s) => s.trimLeft().startsWith('{'))
+                                .firstOrNull
+                          : null) ??
+                      codes
+                          .where((s) => RegExp(r'^\d{15}$').hasMatch(s))
+                          .firstOrNull ??
+                      codes
+                          .where(
+                            (s) => !RegExp(
+                              r'^https?://',
+                              caseSensitive: false,
+                            ).hasMatch(s),
+                          )
+                          .firstOrNull;
+                  if (code != null) accept(code);
+                },
+                errorBuilder: (ctx, error) => const Empty(
+                  title: 'Camera unavailable',
+                  message: 'Allow camera permission in Android settings, or go back and enter the code manually.',
+                  icon: Icons.no_photography_outlined,
+                ),
+              ),
+              const ScannerFrame(),
+            ],
           ),
         ),
       ],

@@ -45,6 +45,7 @@ export function ledgerAccounts(
     "Search must contain at most 200 characters.",
   );
   const collection = String(q.collection ?? "all");
+  const asOf = today();
   check(
     ["all", "overdue", "contact_due", "no_promise", "flagged"].includes(
       collection,
@@ -158,12 +159,12 @@ export function ledgerAccounts(
       continue;
     if (
       collection === "overdue" &&
-      (!state.promiseDate || state.promiseDate >= today())
+      (!state.promiseDate || state.promiseDate > asOf)
     )
       continue;
     if (
       collection === "contact_due" &&
-      (!state.nextContactDate || state.nextContactDate > today())
+      (!state.nextContactDate || state.nextContactDate > asOf)
     )
       continue;
     if (collection === "no_promise" && state.promiseDate) continue;

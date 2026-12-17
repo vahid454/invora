@@ -4,6 +4,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../presentation/design.dart';
+import '../presentation/retail_components.dart';
 import 'device_batch.dart';
 import 'label_parser.dart';
 import 'label_capture.dart';
@@ -25,11 +26,13 @@ class _BatchReceiveState extends State<BatchReceivePage> {
   );
   DeviceLabel? candidate;
   Uint8List? frame;
-  bool active = false, busy = false;
+  bool active = false, busy = false, external = false;
+  final externalCode = TextEditingController();
   String? error;
   @override
   void dispose() {
     camera.dispose();
+    externalCode.dispose();
     super.dispose();
   }
 
@@ -37,6 +40,7 @@ class _BatchReceiveState extends State<BatchReceivePage> {
     if (busy) return;
     setState(() {
       active = true;
+      external = false;
       candidate = null;
       frame = null;
       error = null;
@@ -56,7 +60,7 @@ class _BatchReceiveState extends State<BatchReceivePage> {
   }
 
   void detected(BarcodeCapture capture) {
-    if (busy || candidate != null) return;
+    if (!active || busy || candidate != null) return;
     final values = capture.barcodes
         .map((b) => b.rawValue)
         .whereType<String>()
@@ -68,7 +72,61 @@ class _BatchReceiveState extends State<BatchReceivePage> {
       candidate = read;
       frame = capture.image;
     });
-    if (capture.image != null) fullFrame();
+    if (capture.image != null &&
+        [
+          'name',
+          'color',
+          'ram',
+          'storage',
+          'serial',
+        ].any((key) => read.get(key).isEmpty)) {
+      fullFrame();
+    }
+  }
+
+  Future<void> startExternal() async {
+    await camera.stop();
+    if (!mounted) return;
+    setState(() {
+      active = false;
+      external = true;
+      candidate = null;
+      frame = null;
+      error = null;
+    });
+  }
+
+  Future<void> scanExternal(String raw) async {
+    if (busy || raw.trim().isEmpty || batch.items.length >= batch.expected) {
+      return;
+    }
+    final code = raw.trim();
+    externalCode.clear();
+    final key = batch.imeiRequired ? 'imei1' : 'serial';
+    final isIdentity = batch.imeiRequired
+        ? RegExp(r'^\d{15}$').hasMatch(code)
+        : RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9/_-]{0,199}$').hasMatch(code);
+    if (isIdentity) {
+      await add(DeviceLabel({key: code}, source: 'External scanner'));
+      return;
+    }
+    final read = decodeBoxCodes([code]);
+    if (!read.hasFacts) {
+      setState(
+        () => error = 'Scan the device IMEI, serial or full label code.',
+      );
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final reviewed = await captureBoxLabel(
+        context,
+        initial: batch.withDefaults(read),
+      );
+      if (mounted && reviewed != null) await add(reviewed);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> add(DeviceLabel value) async {
@@ -77,8 +135,10 @@ class _BatchReceiveState extends State<BatchReceivePage> {
       setState(() => error = issue);
       return;
     }
-    await camera.stop();
-    if (!mounted) return;
+    if (active) {
+      await camera.stop();
+      if (!mounted) return;
+    }
     setState(() {
       batch.add(value);
       candidate = null;
@@ -215,7 +275,11 @@ class _BatchReceiveState extends State<BatchReceivePage> {
     ),
     body: BodyList(
       children: [
-        Text(widget.model, style: Theme.of(context).textTheme.titleLarge),
+        PageIntro(
+          title: widget.model,
+          subtitle:
+              '${batch.items.length} of ${batch.expected} devices reviewed',
+        ),
         const SizedBox(height: 8),
         LinearProgressIndicator(value: batch.items.length / batch.expected),
         const SizedBox(height: 8),
@@ -242,9 +306,31 @@ class _BatchReceiveState extends State<BatchReceivePage> {
               TextButton.icon(
                 onPressed: busy ? null : paste,
                 icon: const Icon(Icons.content_paste),
-                label: const Text('Paste IMEIs'),
+                label: Text(
+                  batch.imeiRequired ? 'Paste IMEIs' : 'Paste serials',
+                ),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : startExternal,
+                icon: const Icon(Icons.keyboard_outlined),
+                label: const Text('External scanner'),
               ),
             ],
+          ),
+        if (external && batch.items.length < batch.expected)
+          TextField(
+            autofocus: true,
+            controller: externalCode,
+            maxLength: 10000,
+            textInputAction: TextInputAction.done,
+            onEditingComplete: () {},
+            onSubmitted: scanExternal,
+            decoration: const InputDecoration(
+              labelText: 'Scan the next device',
+              helperText: 'Keyboard mode + Enter. Check identities and shared specs before saving.',
+              helperMaxLines: 3,
+              counterText: '',
+            ),
           ),
         if (active) ...[
           const SizedBox(height: 12),
@@ -262,21 +348,7 @@ class _BatchReceiveState extends State<BatchReceivePage> {
                       child: Text('Camera unavailable · use photos or paste'),
                     ),
                   ),
-                  IgnorePointer(
-                    child: Center(
-                      child: Container(
-                        width: 235,
-                        height: 155,
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: const Color(0xFF9BE6C5),
-                            width: 3,
-                          ),
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                      ),
-                    ),
-                  ),
+                  const ScannerFrame(label: 'Keep the full box label inside'),
                   Positioned(
                     top: 8,
                     right: 8,

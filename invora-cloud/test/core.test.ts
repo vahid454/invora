@@ -19,7 +19,7 @@ import {
   forEachShop,
 } from "../src/sync.js";
 import { validateImport } from "../src/imports.js";
-import { amountWords, invoiceDocument } from "../src/invoice-document.js";
+import { amountWords, invoiceDocument, thermalInvoice } from "../src/invoice-document.js";
 import { pdf } from "../src/documents.js";
 
 test("invoice and report footers never create blank pages", async () => {
@@ -43,6 +43,13 @@ test("invoice and report footers never create blank pages", async () => {
     (invoice.toString("latin1").match(/\/Type \/Page\b/g) ?? []).length,
     1,
   );
+  const roll = (await thermalInvoice(
+    "Tax Invoice",
+    { tradeName: "Test shop", gstRegistered: true, stateCode: "23" },
+    bill,
+  )).toString("latin1");
+  assert.equal((roll.match(/\/Type \/Page\b/g) ?? []).length, 1);
+  assert.match(roll, /\/MediaBox \[0 0 226\.77\d+ \d+\]/);
   const report = await pdf(
     "A4 collection sheet",
     { tradeName: "Test shop" },

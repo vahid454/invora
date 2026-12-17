@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../application/workspace.dart';
 import '../domain/records.dart';
 import 'design.dart';
+import 'retail_components.dart';
 
 class ResourceView extends StatefulWidget {
   final Future<Object?> Function() load;
@@ -54,7 +55,9 @@ class _ResourceViewState extends State<ResourceView> {
         hasValue = true;
       }
       if (!hasValue && waiting) {
-        return const Center(child: CircularProgressIndicator());
+        return const Center(
+          child: SingleChildScrollView(child: LoadingSurface()),
+        );
       }
       final failure = r.hasError
           ? Center(
@@ -122,6 +125,10 @@ class PagedRecords extends StatefulWidget {
   final String? searchValue;
   final ValueChanged<String>? onSearchChanged;
   final List<Widget> header;
+  final List<String>? desktopColumns;
+  final List<String> Function(Record)? desktopCells;
+  final void Function(BuildContext, Record, VoidCallback)? onDesktopOpen;
+  final void Function(BuildContext, Record)? onDesktopLongPress;
 
   /// Page-scoped controls share the same loading/error guard as record actions.
   final Widget Function(BuildContext, List<Record>, bool)? pageActions;
@@ -137,6 +144,10 @@ class PagedRecords extends StatefulWidget {
     this.onSearchChanged,
     this.filters = const {},
     this.header = const [],
+    this.desktopColumns,
+    this.desktopCells,
+    this.onDesktopOpen,
+    this.onDesktopLongPress,
     this.pageActions,
     this.searchLabel = 'Search',
     this.emptyTitle = 'No matching records',
@@ -224,12 +235,64 @@ class _PagedRecordsState extends State<PagedRecords> {
     super.dispose();
   }
 
+  Widget desktopTable(BuildContext context) {
+    final blocked = model.loading || model.error != null;
+    final table = Panel(
+      padding: EdgeInsets.zero,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DataTable(
+          showCheckboxColumn: false,
+          columns: [
+            for (final label in widget.desktopColumns!)
+              DataColumn(label: Text(label)),
+          ],
+          rows: [
+            for (final record in model.data.items)
+              DataRow(
+                onSelectChanged: widget.onDesktopOpen == null
+                    ? null
+                    : (_) => widget.onDesktopOpen!(context, record, model.load),
+                onLongPress: widget.onDesktopLongPress == null
+                    ? null
+                    : () => widget.onDesktopLongPress!(context, record),
+                cells: [
+                  for (final value in widget.desktopCells!(record))
+                    DataCell(
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 220),
+                        child: Text(
+                          value,
+                          style: const TextStyle(
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+    return IgnorePointer(
+      ignoring: blocked,
+      child: ExcludeFocus(
+        excluding: blocked,
+        child: ExcludeSemantics(
+          excluding: blocked,
+          child: Opacity(opacity: blocked ? .6 : 1, child: table),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: model,
     builder: (context, _) => Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780),
+        constraints: const BoxConstraints(maxWidth: Ui.maxContent),
         child: RefreshIndicator(
           onRefresh: () {
             widget.workspace.revalidate(force: true);
@@ -256,6 +319,15 @@ class _PagedRecordsState extends State<PagedRecords> {
                           decoration: InputDecoration(
                             labelText: widget.searchLabel,
                             prefixIcon: const Icon(Icons.search_rounded),
+                            suffixIcon: IconButton(
+                              tooltip: 'Clear search',
+                              onPressed: () {
+                                searchInput.clear();
+                                model.search('');
+                                widget.onSearchChanged?.call('');
+                              },
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                            ),
                           ),
                         ),
                       const SizedBox(height: 12),
@@ -347,28 +419,36 @@ class _PagedRecordsState extends State<PagedRecords> {
                     message: 'Change the filters or add your first record.',
                   ),
                 ),
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                sliver: SliverList.builder(
-                  itemCount: model.data.items.length,
-                  itemBuilder: (context, i) => IgnorePointer(
-                    ignoring: model.loading || model.error != null,
-                    child: ExcludeSemantics(
-                      excluding: model.loading || model.error != null,
-                      child: Opacity(
-                        opacity: (model.loading || model.error != null)
-                            ? 0.6
-                            : 1,
-                        child: widget.row(
-                          context,
-                          model.data.items[i],
-                          model.load,
+              if (widget.desktopColumns != null &&
+                  widget.desktopCells != null &&
+                  MediaQuery.sizeOf(context).width >= Ui.desktop)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  sliver: SliverToBoxAdapter(child: desktopTable(context)),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  sliver: SliverList.builder(
+                    itemCount: model.data.items.length,
+                    itemBuilder: (context, i) => IgnorePointer(
+                      ignoring: model.loading || model.error != null,
+                      child: ExcludeSemantics(
+                        excluding: model.loading || model.error != null,
+                        child: Opacity(
+                          opacity: (model.loading || model.error != null)
+                              ? 0.6
+                              : 1,
+                          child: widget.row(
+                            context,
+                            model.data.items[i],
+                            model.load,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
                 sliver: SliverToBoxAdapter(

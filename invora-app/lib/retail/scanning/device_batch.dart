@@ -133,6 +133,7 @@ class DeviceBatch {
 /// Decode explicit payloads only; support URLs and opaque IMEIs are not catalogs.
 DeviceLabel decodeBoxCodes(List<String> values) {
   final facts = <String, String>{};
+  final warnings = <String>{};
   final text = <String>[];
   final barcodes = <String>[];
   const aliases = {
@@ -140,6 +141,9 @@ DeviceLabel decodeBoxCodes(List<String> values) {
     'model': 'name',
     'name': 'name',
     'modelname': 'name',
+    'devicename': 'name',
+    'productname': 'name',
+    'description': 'description',
     'modelcode': 'modelCode',
     'ram': 'ram',
     'rom': 'storage',
@@ -163,6 +167,7 @@ DeviceLabel decodeBoxCodes(List<String> values) {
     try {
       final data = jsonDecode(raw);
       if (data is Map) {
+        final next = <String, String>{};
         for (final e in data.entries) {
           final key =
               aliases[e.key.toString().toLowerCase().replaceAll(
@@ -170,8 +175,18 @@ DeviceLabel decodeBoxCodes(List<String> values) {
                 '',
               )];
           if (key != null && (e.value is String || e.value is num)) {
-            facts[key] = e.value.toString().trim();
+            final value = e.value.toString().trim();
+            if (value.isNotEmpty) next[key] = value;
           }
+        }
+        if (next.isEmpty) continue;
+        if (facts.isEmpty) {
+          facts.addAll(next);
+        } else if (next.length != facts.length ||
+            next.entries.any((entry) => facts[entry.key] != entry.value)) {
+          warnings.add(
+            'More than one structured code was read. Verify one box at a time.',
+          );
         }
         continue;
       }
@@ -187,5 +202,8 @@ DeviceLabel decodeBoxCodes(List<String> values) {
     barcodes: barcodes,
     source: 'Box scanner',
   );
-  return parsed.merge(DeviceLabel(facts, source: 'Box scanner'));
+  if (facts.isEmpty) return parsed;
+  // A structured code can describe a complete box. Do not attach identities
+  // from neighbouring barcodes to it.
+  return DeviceLabel(facts, warnings: warnings.toList(), source: 'Box scanner');
 }

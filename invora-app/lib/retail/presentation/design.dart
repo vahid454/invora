@@ -2,142 +2,42 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
 import '../domain/records.dart';
+import 'theme_system.dart';
+export 'theme_system.dart';
 
 abstract final class Pro {
-  static const ink = Color(0xFF17243B),
-      muted = Color(0xFF65718A),
-      blue = Color(0xFF087C72),
-      canvas = Color(0xFFF3F6F5),
-      line = Color(0xFFDEE8E4),
-      navy = Color(0xFF153E43),
+  static const ink = Color(0xFF111827),
+      muted = Color(0xFF64748B),
+      blue = Color(0xFF0F766E),
+      canvas = Color(0xFFF5F7FA),
+      line = Color(0xFFE2E8F0),
+      navy = Color(0xFF123E34),
       green = Color(0xFF087A5B),
       red = Color(0xFFB42336),
       amber = Color(0xFF9A600D);
-  static ThemeData get theme {
-    final scheme = ColorScheme.fromSeed(seedColor: blue).copyWith(
-      primary: blue,
-      onPrimary: Colors.white,
-      surface: Colors.white,
-      onSurface: ink,
-      outline: line,
-    );
-    final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(14),
-    );
-    return ThemeData(
-      useMaterial3: true,
-      fontFamily: 'NotoSans',
-      colorScheme: scheme,
-      chipTheme: ChipThemeData(
-        labelStyle: const TextStyle(
-          fontFamily: 'NotoSans',
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: ink,
-        ),
-        selectedColor: blue.withValues(alpha: .1),
-        backgroundColor: Colors.white,
-        side: const BorderSide(color: line),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-      scaffoldBackgroundColor: canvas,
-      visualDensity: VisualDensity.standard,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: blue,
-        foregroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        titleTextStyle: TextStyle(
-          fontFamily: 'NotoSans',
-          fontSize: 20,
-          fontWeight: FontWeight.w700,
-          color: Colors.white,
-        ),
-      ),
-      textTheme: const TextTheme(
-        headlineLarge: TextStyle(
-          fontSize: 28,
-          fontWeight: FontWeight.w800,
-          color: ink,
-          letterSpacing: -.8,
-        ),
-        titleLarge: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w700,
-          color: ink,
-        ),
-        titleMedium: TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.w700,
-          color: ink,
-        ),
-        bodyLarge: TextStyle(fontSize: 16, height: 1.4, color: ink),
-        bodyMedium: TextStyle(fontSize: 14, height: 1.4, color: muted),
-        labelLarge: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: Colors.white,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 15,
-        ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: line),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: line),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: blue, width: 1.8),
-        ),
-        labelStyle: const TextStyle(fontSize: 13, color: muted),
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 50),
-          shape: shape,
-        ),
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: blue,
-          foregroundColor: Colors.white,
-          minimumSize: const Size(48, 50),
-          shape: shape,
-          elevation: 0,
-        ),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(48, 48),
-          foregroundColor: ink,
-          side: const BorderSide(color: line),
-          shape: shape,
-        ),
-      ),
-      navigationBarTheme: NavigationBarThemeData(
-        height: 74,
-        backgroundColor: Colors.white,
-        indicatorColor: blue.withValues(alpha: .1),
-        labelTextStyle: WidgetStateProperty.all(
-          const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: ink,
-          ),
-        ),
-      ),
-      snackBarTheme: const SnackBarThemeData(
-        backgroundColor: navy,
-        behavior: SnackBarBehavior.floating,
-      ),
-      dividerTheme: const DividerThemeData(color: line, space: 24),
-    );
+  static ThemeData get theme => ShopTheme.light();
+  static ThemeData get darkTheme => ShopTheme.dark();
+  static bool isDark(BuildContext c) =>
+      Theme.of(c).brightness == Brightness.dark;
+  static Color text(BuildContext c) => Theme.of(c).colorScheme.onSurface;
+  static Color secondary(BuildContext c) =>
+      Theme.of(c).colorScheme.onSurfaceVariant;
+  static Color surface(BuildContext c) => Theme.of(c).colorScheme.surface;
+  static Color border(BuildContext c) => Theme.of(c).colorScheme.outline;
+  static Color active(BuildContext c) => Theme.of(c).colorScheme.primary;
+  static Color positive(BuildContext c) =>
+      isDark(c) ? const Color(0xFF6DDAC0) : green;
+  static Color negative(BuildContext c) => Theme.of(c).colorScheme.error;
+  static Color caution(BuildContext c) =>
+      isDark(c) ? const Color(0xFFF7C86B) : amber;
+  static Color tint(BuildContext c) => active(c).withValues(alpha: .08);
+  static Color semantic(BuildContext c, Color color) {
+    if (!isDark(c)) return color;
+    if (color == blue) return active(c);
+    if (color == green) return positive(c);
+    if (color == red) return negative(c);
+    if (color == amber) return caution(c);
+    return Color.lerp(color, Colors.white, .45)!;
   }
 }
 
@@ -187,12 +87,12 @@ class Brand extends StatelessWidget {
       ),
       if (wordmark) ...[
         const SizedBox(width: 10),
-        const Text(
+        Text(
           'Invora',
           style: TextStyle(
             fontSize: 23,
             fontFamily: 'NotoSans',
-            color: Pro.ink,
+            color: Pro.text(context),
             fontWeight: FontWeight.w800,
             letterSpacing: -.6,
           ),
@@ -278,10 +178,10 @@ class Panel extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) => Material(
-    color: color ?? Colors.white,
+    color: color ?? Pro.surface(context),
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(20),
-      side: const BorderSide(color: Pro.line),
+      borderRadius: BorderRadius.circular(Ui.radius),
+      side: BorderSide(color: Pro.border(context).withValues(alpha: .7)),
     ),
     child: Padding(padding: padding, child: child),
   );
@@ -308,20 +208,42 @@ class Section extends StatelessWidget {
 
 class BodyList extends StatelessWidget {
   final List<Widget> children;
-  const BodyList({super.key, required this.children});
+  final double maxWidth;
+  const BodyList({super.key, required this.children, this.maxWidth = 840});
   @override
   Widget build(BuildContext context) => SafeArea(
     top: false,
     child: Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780),
+        constraints: BoxConstraints(maxWidth: maxWidth),
         child: ListView(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
-          children: children,
+          children: [
+            for (final child in children)
+              child is Form ? _RetainedForm(child: child) : child,
+          ],
         ),
       ),
     ),
   );
+}
+
+class _RetainedForm extends StatefulWidget {
+  final Widget child;
+  const _RetainedForm({required this.child});
+  @override
+  State<_RetainedForm> createState() => _RetainedFormState();
+}
+
+class _RetainedFormState extends State<_RetainedForm>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
 }
 
 class Screen extends StatelessWidget {
@@ -340,7 +262,10 @@ class Screen extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(title), actions: actions),
+    appBar: AppBar(
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      actions: actions,
+    ),
     body: SafeArea(
       top: false,
       child: FocusScope(
@@ -354,9 +279,9 @@ class Screen extends StatelessWidget {
             top: false,
             child: Container(
               padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                border: Border(top: BorderSide(color: Pro.line)),
+              decoration: BoxDecoration(
+                color: Pro.surface(context),
+                border: Border(top: BorderSide(color: Pro.border(context))),
               ),
               child: bottom,
             ),
@@ -429,7 +354,7 @@ class Stat extends StatelessWidget {
           label,
           style: TextStyle(
             fontSize: 12,
-            color: dark ? const Color(0xFFD3DEF4) : Pro.muted,
+            color: dark ? const Color(0xFFD3DEF4) : Pro.secondary(context),
           ),
         ),
         const SizedBox(height: 6),
@@ -442,7 +367,7 @@ class Stat extends StatelessWidget {
               fontSize: 25,
               fontWeight: FontWeight.w800,
               letterSpacing: -.6,
-              color: dark ? Colors.white : Pro.ink,
+              color: dark ? Colors.white : Pro.text(context),
             ),
           ),
         ),
@@ -452,7 +377,7 @@ class Stat extends StatelessWidget {
             note,
             style: TextStyle(
               fontSize: 11,
-              color: dark ? const Color(0xFFD3DEF4) : Pro.muted,
+              color: dark ? const Color(0xFFD3DEF4) : Pro.secondary(context),
             ),
           ),
         ],
@@ -477,7 +402,7 @@ class Tag extends StatelessWidget {
               'Active',
               'Paid',
             ].contains(label)
-            ? Pro.green
+            ? Pro.positive(context)
             : [
                 'Blocked',
                 'Fraud',
@@ -485,10 +410,10 @@ class Tag extends StatelessWidget {
                 'Cancelled',
                 'Disabled',
               ].contains(label)
-            ? Pro.red
+            ? Pro.negative(context)
             : label == 'DoNotContact'
-            ? Pro.amber
-            : Pro.blue);
+            ? Pro.caution(context)
+            : Pro.active(context));
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
@@ -525,7 +450,7 @@ class KeyValue extends StatelessWidget {
             value,
             textAlign: TextAlign.right,
             style: TextStyle(
-              color: Pro.ink,
+              color: Pro.text(context),
               fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
@@ -545,7 +470,9 @@ class InfoBox extends StatelessWidget {
     margin: const EdgeInsets.only(bottom: 12),
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
-      color: error ? const Color(0xFFFFEEF0) : const Color(0xFFEDF3FF),
+      color: (error ? Pro.negative(context) : Pro.active(context)).withValues(
+        alpha: .08,
+      ),
       borderRadius: BorderRadius.circular(12),
     ),
     child: Row(
@@ -553,14 +480,17 @@ class InfoBox extends StatelessWidget {
       children: [
         Icon(
           error ? Icons.error_outline_rounded : Icons.info_outline_rounded,
-          color: error ? Pro.red : Pro.blue,
+          color: error ? Pro.negative(context) : Pro.active(context),
           size: 20,
         ),
         const SizedBox(width: 10),
         Expanded(
           child: Text(
             text,
-            style: TextStyle(fontSize: 13, color: error ? Pro.red : Pro.ink),
+            style: TextStyle(
+              fontSize: 13,
+              color: error ? Pro.negative(context) : Pro.text(context),
+            ),
           ),
         ),
       ],
@@ -587,11 +517,11 @@ class Empty extends StatelessWidget {
       children: [
         Container(
           padding: const EdgeInsets.all(20),
-          decoration: const BoxDecoration(
-            color: Color(0xFFEBF1FD),
+          decoration: BoxDecoration(
+            color: Pro.tint(context),
             shape: BoxShape.circle,
           ),
-          child: Icon(icon, color: Pro.blue, size: 30),
+          child: Icon(icon, color: Pro.active(context), size: 30),
         ),
         const SizedBox(height: 16),
         Text(
@@ -622,10 +552,10 @@ class MenuTile extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 10),
     child: Material(
-      color: Colors.white,
+      color: Pro.surface(context),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: Pro.line),
+        borderRadius: BorderRadius.circular(Ui.radius),
+        side: BorderSide(color: Pro.border(context).withValues(alpha: .7)),
       ),
       child: ListTile(
         onTap: onTap,
@@ -633,21 +563,24 @@ class MenuTile extends StatelessWidget {
         leading: Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: const Color(0xFFEDF3FF),
+            color: Pro.tint(context),
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Icon(icon, color: Pro.blue, size: 22),
+          child: Icon(icon, color: Pro.active(context), size: 22),
         ),
         title: Text(
           title,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w700,
-            color: Pro.ink,
+            color: Pro.text(context),
           ),
         ),
-        subtitle: Text(subtitle, style: const TextStyle(fontSize: 12)),
-        trailing: const Icon(Icons.chevron_right_rounded, color: Pro.muted),
+        subtitle: Text(subtitle, style: TextStyle(fontSize: 12)),
+        trailing: Icon(
+          Icons.chevron_right_rounded,
+          color: Pro.secondary(context),
+        ),
       ),
     ),
   );
