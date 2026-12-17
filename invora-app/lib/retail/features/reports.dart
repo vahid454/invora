@@ -353,7 +353,7 @@ class _OverviewPageState extends State<OverviewPage> {
             first: MetricCard(
               label: period == 'Today' ? 'Received today' : 'Money received',
               value: inr(r.money('paymentsReceived')),
-              caption: 'Net actual customer receipts',
+              caption: 'Customer receipts, net of refunds',
               icon: Icons.south_west_rounded,
               tint: Pro.green,
               onTap: () => navigate(
@@ -363,7 +363,8 @@ class _OverviewPageState extends State<OverviewPage> {
             ),
             second: MetricCard(
               label: 'Devices in stock',
-              value: '${r.integer('availableDevices')}',
+              value:
+                  '${r.integer('availableDevices')} ${r.integer('availableDevices') == 1 ? 'unit' : 'units'}',
               caption: '${r.integer('quantityStock')} quantity items',
               icon: Icons.smartphone_rounded,
               onTap: () => navigate(
@@ -1002,7 +1003,8 @@ class _ReportsPageState extends State<ReportsPage> {
                 compact: true,
                 first: MetricCard(
                   label: 'Available devices',
-                  value: '${r.integer('availableDevices')}',
+                  value:
+                      '${r.integer('availableDevices')} ${r.integer('availableDevices') == 1 ? 'unit' : 'units'}',
                   icon: Icons.smartphone_rounded,
                 ),
                 second: MetricCard(

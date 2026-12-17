@@ -1181,7 +1181,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
                           'Finance company · $provider',
                           inr(quote!.money('financePending')),
                         ),
-                      const SizedBox(height: 12),
+                      const Divider(height: 20),
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(

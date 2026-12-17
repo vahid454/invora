@@ -72,6 +72,7 @@ class CompactLedgerCard extends StatelessWidget {
           inr(balance.absolute),
           style: TextStyle(
             fontSize: 20,
+            fontFeatures: const [FontFeature.tabularFigures()],
             fontWeight: FontWeight.w800,
             color: balance.isNegative
                 ? Pro.negative(context)

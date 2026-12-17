@@ -77,7 +77,13 @@ class MetricCard extends StatelessWidget {
               ),
             ),
           ),
-          if (caption.isNotEmpty) Text(caption, style: TextStyle(fontSize: 11)),
+          if (caption.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              caption,
+              style: TextStyle(fontSize: 12, color: Pro.text(context)),
+            ),
+          ],
         ],
       ),
     ),

@@ -438,7 +438,7 @@ class _LoginPageState extends State<LoginPage> {
               ),
               const SizedBox(height: 18),
               const Text(
-                'INVORA 3.15.0 · YOUR SHOP, CONNECTED',
+                'INVORA 3.15.1 · YOUR SHOP, CONNECTED',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 10, letterSpacing: 1.2),
               ),
@@ -1149,7 +1149,7 @@ class WorkspaceMenu extends StatelessWidget {
       ),
       const SizedBox(height: 12),
       const Text(
-        'Invora 3.15.0 · Your shop, connected',
+        'Invora 3.15.1 · Your shop, connected',
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 12),
       ),
