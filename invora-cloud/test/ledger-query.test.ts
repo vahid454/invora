@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { ledgerAccounts, ledgerSearchMatches, followupState, ledgerTimeline } from "../src/ledger-query.js";
 import { collectionRows, collectionColumns, pdf } from "../src/documents.js";
 import { exportRecordRows } from "../src/reporting.js";
+import { today } from "../src/core.js";
 const party = {
   id: "p",
   type: "Customer",
@@ -193,6 +194,15 @@ test("collection focus isolates branches, excludes flagged calls and respects so
  const cleared=[...notes,{customerId:'p',branchId:'main',kind:'ClearPromise',createdAtUtc:'2030-01-01'}];
  assert.equal(ledgerAccounts([account],[party],entries,cleared,{collection:'overdue'}).length,0);
  assert.equal(ledgerAccounts([account],[party],entries,cleared,{collection:'no_promise'}).length,1);
+});
+test("overdue promise filter includes today's promises and excludes future promises", () => {
+  const matching = (promiseDate: string) => ledgerAccounts(
+    [account], [party], entries,
+    [{ customerId: party.id, branchId: account.branchId, kind: "Promise", promiseDate }],
+    { collection: "overdue" },
+  );
+  assert.equal(matching(today()).length, 1);
+  assert.equal(matching("2099-01-01").length, 0);
 });
 test("running balances include earlier receipts before search, dates and pagination narrow history",()=>{
  const original=JSON.stringify(entries),all=ledgerTimeline([...entries].reverse(),{});

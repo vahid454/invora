@@ -72,6 +72,7 @@ DeviceLabel parseDeviceLabel(
   final text = input
       .replaceAll('\r', '\n')
       .replaceAll('：', ':')
+      .replaceAll(RegExp(r'\bRAM\s*/\s*ROM\b', caseSensitive: false), 'RAM/ROM')
       .replaceAll(RegExp('[\u0000-\u0008]'), '');
   final lines = text
       .split('\n')
@@ -84,6 +85,28 @@ DeviceLabel parseDeviceLabel(
     caseSensitive: false,
     multiLine: true,
   ).firstMatch(text)?.group(group)?.trim();
+  String? labelled(String label) {
+    final value =
+        capture(
+              '(?:^|[|;] *|[ \\t]+)(?:$label)[ \\t]*[:=#][ \\t]*([^\\r\\n|;]+)',
+            )
+            ?.split(
+              RegExp(
+                r'\s+(?:Device Name|Product Name|Model(?: Name| No\.?)?|Brand|Description|Colou?r|RAM(?:\s*/\s*ROM)?|ROM|Storage|IMEI\s*[12]?|S/?N|Serial(?: Number)?|SKU|MO)\s*[:=#]',
+                caseSensitive: false,
+              ),
+            )
+            .first
+            .trim();
+    return value == null || value.isEmpty ? null : value;
+  }
+
+  final deviceName = labelled(r'Device Name|Product Name|Model Name|Item Name');
+  final printedBrand = labelled(r'Brand|Brand Name');
+  final description = labelled(r'(?:Product |Item )?Description');
+  if (deviceName != null) f['name'] = deviceName;
+  if (printedBrand != null) f['brand'] = printedBrand;
+  if (description != null) f['description'] = description;
   final matches = RegExp(
     r'\b(?:IMEI|lMEI|IME1)\s*[\(\[]?\s*([12])?\s*[\)\]]?\s*[:#=-]?\s*(\d(?:[ \t-]?\d){14})(?!\d)',
     caseSensitive: false,
@@ -129,9 +152,7 @@ DeviceLabel parseDeviceLabel(
       ].contains(sn.toUpperCase())) {
     f['serial'] = sn;
   }
-  final model = capture(
-    r'^\s*Model(?:\s*(?:No\.?|Number))?\s*[:#=-]\s*([A-Z0-9][A-Z0-9() /_.-]{1,45})',
-  );
+  final model = labelled(r'Model(?: Code| No\.?| Number)?');
   if (model != null) {
     f['modelCode'] = model
         .split(RegExp(r'\s+'))
@@ -140,7 +161,7 @@ DeviceLabel parseDeviceLabel(
         .first
         .trim();
   }
-  final color = capture(r'\bColou?r\s*[:=-]\s*([^\r\n]+)');
+  final color = labelled(r'Colou?r') ?? capture(r'\bColou?r\s*-\s*([^\r\n]+)');
   if (color != null) {
     f['color'] = color
         .split(
@@ -167,20 +188,24 @@ DeviceLabel parseDeviceLabel(
     (l) => !RegExp(r'virtual|SAR|W/kg', caseSensitive: false).hasMatch(l),
   )) {
     final memory = RegExp(
-      r'\b(\d{1,2})\s*(?:GB)?\s*[/+]\s*(\d{2,4})\s*(GB|TB)\b',
+      r'\b(\d{1,2})\s*(?:GB)?\s*[/+]\s*(\d{1,4})\s*(GB|TB)\b',
       caseSensitive: false,
     ).firstMatch(line);
-    if (memory != null && int.parse(memory.group(2)!) >= 16) {
+    if (memory != null &&
+        (memory.group(3)!.toUpperCase() == 'TB' ||
+            int.parse(memory.group(2)!) >= 16)) {
       f['ram'] = '${memory.group(1)} GB';
       f['storage'] = '${memory.group(2)} ${memory.group(3)!.toUpperCase()}';
       break;
     }
   }
   final ram = capture(r'\bRAM\s*[:=-]\s*(\d{1,2})\s*GB\b'),
-      rom = capture(r'\b(?:ROM|Storage)\s*[:=-]\s*(\d{2,4})\s*(GB|TB)\b');
+      rom = capture(r'(?<!/)\b(?:ROM|Storage)\s*[:=-]\s*(\d{1,4})\s*(GB|TB)\b');
   if (ram != null) f['ram'] = '$ram GB';
   if (rom != null) {
-    final unit = capture(r'\b(?:ROM|Storage)\s*[:=-]\s*\d{2,4}\s*(GB|TB)\b');
+    final unit = capture(
+      r'(?<!/)\b(?:ROM|Storage)\s*[:=-]\s*\d{1,4}\s*(GB|TB)\b',
+    );
     f['storage'] = '$rom ${unit?.toUpperCase() ?? 'GB'}';
   }
   const brands = {
@@ -204,7 +229,7 @@ DeviceLabel parseDeviceLabel(
   };
   for (final e in brands.entries) {
     if (RegExp('\\b${e.key}\\b', caseSensitive: false).hasMatch(text)) {
-      f['brand'] = e.value;
+      f.putIfAbsent('brand', () => e.value);
       break;
     }
   }
@@ -214,7 +239,7 @@ DeviceLabel parseDeviceLabel(
       caseSensitive: false,
     ).firstMatch(line);
     if (m != null) {
-      f['name'] = m.group(1)!.trim();
+      f.putIfAbsent('name', () => m.group(1)!.trim());
       break;
     }
   }

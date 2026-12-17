@@ -314,7 +314,7 @@ class _ContactImportPageState extends State<ContactImportPage> {
                     ),
                     Text(
                       '${selected.length} selected · ${contacts.where((r) => !r.valid).length} invalid / duplicate',
-                      style: const TextStyle(fontSize: 12),
+                      style: TextStyle(fontSize: 12),
                     ),
                   ],
                 ],
@@ -322,13 +322,13 @@ class _ContactImportPageState extends State<ContactImportPage> {
             ),
           ),
           if (contacts.isEmpty)
-            const SliverFillRemaining(
+            SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
                 child: Icon(
                   Icons.contact_page_outlined,
                   size: 48,
-                  color: Pro.muted,
+                  color: Pro.secondary(context),
                 ),
               ),
             ),

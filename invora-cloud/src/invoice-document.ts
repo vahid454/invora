@@ -66,6 +66,85 @@ const cash = (v: unknown) =>
     maximumFractionDigits: 2,
   });
 
+/** The roll print uses the same posted values and buyer/seller snapshots as A4. */
+export function thermalInvoice(
+  title: string,
+  shop: Row,
+  bill: Row,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const width = 80 * 72 / 25.4, margin = 11;
+    const textWidth = width - 2 * margin;
+    const margins = { top: margin, bottom: margin, left: margin, right: margin };
+    const buyer = bill.billToSnapshot ?? bill.customerSnapshot ?? {};
+    const name = shop.tradeName ?? shop.legalName ?? "Invora";
+    const doc = new PDFDocument({
+      autoFirstPage: false,
+      size: [width, 780],
+      margins,
+      info: { Title: `${title} ${bill.number}`, Author: name },
+    });
+    const chunks: Buffer[] = [];
+    doc.on("data", (chunk) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+    for (const weight of ["Regular", "Bold"])
+      doc.registerFont(weight, fileURLToPath(
+        new URL(`../assets/NotoSans-${weight}.ttf`, import.meta.url),
+      ));
+
+    const blocks: { text: string; bold: boolean; gap: number }[] = [];
+    const add = (lines: unknown[], bold = false, gap = 5) => {
+      const text = lines.filter(Boolean).join("\n");
+      if (text) blocks.push({ text, bold, gap });
+    };
+    add([name, title.toUpperCase()], true);
+    add([shop.legalName !== name ? shop.legalName : "", shop.address, shop.phone,
+      shop.gstin && `GSTIN: ${shop.gstin}`,
+      shop.compositionDealer && "Composition taxable person. Not eligible to collect tax on supplies.",
+      `Invoice ${bill.number} · ${presentationDate(bill.businessDate)}`]);
+    add([`Bill to: ${buyer.businessName || buyer.name || "Customer"}`, buyer.address,
+      buyer.phone, buyer.gstin && `GSTIN: ${buyer.gstin}`,
+      `Place of supply: ${bill.supplyStateName ?? bill.supplyStateCode ?? shop.stateCode ?? ""}`,
+      shop.gstRegistered && !shop.compositionDealer && "Reverse charge: No"]);
+    add(["ITEMS  ·  INR"], true);
+    for (const item of bill.items ?? []) {
+      add([item.description, ...(item.identifiers ?? []),
+        `${item.quantity} × INR ${cash(item.unitPrice)}  ·  Line total INR ${cash(item.total)}`,
+        item.hsn && `HSN / SAC ${item.hsn}`,
+        shop.gstRegistered && !shop.compositionDealer &&
+          `Taxable INR ${cash(item.taxable)} · GST ${item.rate ?? 0}%`,
+        money(item.igst ?? "0") ? `IGST INR ${cash(item.igst)}` :
+          money(item.cgst ?? "0") || money(item.sgst ?? "0")
+            ? `CGST INR ${cash(item.cgst)} · SGST / UTGST INR ${cash(item.sgst)}` : "",
+      ]);
+    }
+    if (shop.gstRegistered && !shop.compositionDealer) {
+      add([`Taxable total INR ${cash(bill.taxable)}`, money(bill.igst ?? "0") ?
+        `IGST INR ${cash(bill.igst)}` : `CGST INR ${cash(bill.cgst)} · SGST / UTGST INR ${cash(bill.sgst)}`]);
+    }
+    add([`INVOICE TOTAL INR ${cash(bill.total)}`], true);
+    add([amountWords(money(bill.total)), bill.finance?.provider &&
+      `Finance: ${bill.finance.provider}`, bill.finance?.reference &&
+      `Reference: ${bill.finance.reference}`, bill.note, shop.declaration,
+      "Authorised signatory"]);
+
+    const style = (bold: boolean) => doc.font(bold ? "Bold" : "Regular").fontSize(bold ? 10 : 8.5);
+    doc.x = 0;
+    doc.y = 0;
+    const height = blocks.reduce((total, block) =>
+      total + style(block.bold).heightOfString(block.text, {width: textWidth}) + block.gap,
+      2 * margin + 26);
+    // Short invoices use only the paper needed. Longer ones paginate.
+    doc.addPage({size: [width, Math.min(780, Math.ceil(height))], margins});
+    for (const block of blocks) {
+      style(block.bold).text(block.text, {width: textWidth});
+      doc.y += block.gap;
+    }
+    doc.end();
+  });
+}
+
 /** Printed from the immutable posted snapshot; never recalculates a tax bill. */
 export function invoiceDocument(
   title: string,

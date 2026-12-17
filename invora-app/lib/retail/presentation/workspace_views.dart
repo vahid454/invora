@@ -3,8 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'design.dart';
 
 const shortcutColors = [
-  Color(0xFF9B327F),
-  Color(0xFFBC4C55),
+  Color(0xFF0F766E),
+  Color(0xFF5367AC),
   Color(0xFF087C72),
   Color(0xFF6F50A8),
   Color(0xFF967019),
@@ -30,7 +30,7 @@ class ShortcutGrid extends StatelessWidget {
     final grid = LayoutBuilder(
       builder: (ctx, box) {
         final scale = MediaQuery.textScalerOf(ctx).scale(16) / 16;
-        var minimum = 86.0 * scale.clamp(1, 1.6);
+        var minimum = 64.0 * scale.clamp(1, 1.6);
         // Measure whole words using the active font and text scale; do not guess
         // that a narrow phone or accessibility font will fit four labels.
         for (final action in actions) {
@@ -38,7 +38,7 @@ class ShortcutGrid extends StatelessWidget {
             final text = TextPainter(
               text: TextSpan(
                 text: word,
-                style: const TextStyle(
+                style: TextStyle(
                   fontFamily: 'NotoSans',
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -48,7 +48,7 @@ class ShortcutGrid extends StatelessWidget {
               textDirection: Directionality.of(ctx),
               textScaler: MediaQuery.textScalerOf(ctx),
             )..layout();
-            if (text.width + 16 > minimum) minimum = text.width + 16;
+            if (text.width + 8 > minimum) minimum = text.width + 8;
             text.dispose();
           }
         }
@@ -76,13 +76,13 @@ class ShortcutGrid extends StatelessWidget {
                       borderRadius: BorderRadius.circular(14),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 12,
+                          horizontal: 2,
+                          vertical: 8,
                         ),
                         child: Column(
                           children: [
                             Container(
-                              padding: const EdgeInsets.all(10),
+                              padding: const EdgeInsets.all(8),
                               decoration: BoxDecoration(
                                 color:
                                     (actions[i].color ??
@@ -93,20 +93,22 @@ class ShortcutGrid extends StatelessWidget {
                               ),
                               child: Icon(
                                 actions[i].icon,
-                                size: 25,
-                                color:
-                                    actions[i].color ??
-                                    shortcutColors[i % shortcutColors.length],
+                                size: 22,
+                                color: Pro.semantic(
+                                  context,
+                                  actions[i].color ??
+                                      shortcutColors[i % shortcutColors.length],
+                                ),
                               ),
                             ),
                             const SizedBox(height: 8),
                             Text(
                               actions[i].label,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                                color: Pro.ink,
+                                color: Pro.text(context),
                               ),
                             ),
                           ],
@@ -140,9 +142,9 @@ class ShopIdentity extends StatelessWidget {
             color: Pro.blue.withValues(alpha: .1),
             borderRadius: BorderRadius.circular(18),
           ),
-          child: const Icon(
+          child: Icon(
             Icons.storefront_rounded,
-            color: Pro.blue,
+            color: Pro.active(context),
             size: 30,
           ),
         ),
@@ -153,14 +155,14 @@ class ShopIdentity extends StatelessWidget {
             children: [
               Text(
                 name,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w800,
-                  color: Pro.blue,
+                  color: Pro.active(context),
                 ),
               ),
               const SizedBox(height: 4),
-              Text(detail, style: const TextStyle(fontSize: 12)),
+              Text(detail, style: TextStyle(fontSize: 12)),
             ],
           ),
         ),
@@ -204,23 +206,23 @@ class StatisticRow extends StatelessWidget {
                   children: [
                     Text(
                       value,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 23,
                         fontWeight: FontWeight.w800,
-                        color: Pro.ink,
+                        color: Pro.text(context),
                         letterSpacing: -.5,
                       ),
                     ),
                     Text(
                       label,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
-                        color: Pro.ink,
+                        color: Pro.text(context),
                       ),
                     ),
                     if (detail.isNotEmpty)
-                      Text(detail, style: const TextStyle(fontSize: 12)),
+                      Text(detail, style: TextStyle(fontSize: 12)),
                   ],
                 ),
               ),

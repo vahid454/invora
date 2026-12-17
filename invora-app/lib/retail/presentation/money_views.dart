@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../domain/records.dart';
 import 'design.dart';
+import 'business_charts.dart';
 
 const methodIcons = <int, IconData>{
   1: Icons.payments_outlined,
@@ -32,7 +33,7 @@ class MetricCard extends StatelessWidget {
     onTap: onTap,
     borderRadius: BorderRadius.circular(20),
     child: Panel(
-      color: tint.withValues(alpha: .07),
+      color: Pro.surface(context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -44,7 +45,7 @@ class MetricCard extends StatelessWidget {
                   color: tint.withValues(alpha: .09),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, color: tint, size: 20),
+                child: Icon(icon, color: Pro.semantic(context, tint), size: 20),
               ),
               const Spacer(),
               Icon(
@@ -52,27 +53,31 @@ class MetricCard extends StatelessWidget {
                     ? Icons.north_east_rounded
                     : Icons.insights_outlined,
                 size: 14,
-                color: tint,
+                color: Pro.semantic(context, tint),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           Text(
             label,
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 4),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -.8,
-              color: Pro.ink,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -.8,
+                color: Pro.text(context),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
-          if (caption.isNotEmpty)
-            Text(caption, style: const TextStyle(fontSize: 11)),
+          if (caption.isNotEmpty) Text(caption, style: TextStyle(fontSize: 11)),
         ],
       ),
     ),
@@ -114,7 +119,7 @@ class CounterHero extends StatelessWidget {
             Expanded(
               child: Text(
                 shop,
-                style: const TextStyle(
+                style: TextStyle(
                   color: Color(0xFFD0E5E2),
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -136,17 +141,14 @@ class CounterHero extends StatelessWidget {
         ),
         Text(
           value,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 36,
             color: Colors.white,
             fontWeight: FontWeight.w800,
             letterSpacing: -1.2,
           ),
         ),
-        Text(
-          caption,
-          style: const TextStyle(color: Color(0xFFD0E5E2), fontSize: 12),
-        ),
+        Text(caption, style: TextStyle(color: Color(0xFFD0E5E2), fontSize: 12)),
         if (scan != null) ...[
           const SizedBox(height: 20),
           SizedBox(
@@ -170,10 +172,15 @@ class CounterHero extends StatelessWidget {
 class PaymentBoard extends StatelessWidget {
   final List<Record> rows;
   final void Function(int)? onMethod;
-  const PaymentBoard({super.key, required this.rows, this.onMethod});
+  final bool showReceiptsChart;
+  const PaymentBoard({
+    super.key,
+    required this.rows,
+    this.onMethod,
+    this.showReceiptsChart = false,
+  });
   @override
   Widget build(BuildContext context) {
-    final total = rows.fold<int>(0, (n, r) => n + r.money('received').paise);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -182,6 +189,30 @@ class PaymentBoard extends StatelessWidget {
           style: TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 12),
+        if (showReceiptsChart &&
+            rows.any((r) => r.money('received').isPositive)) ...[
+          BusinessChart(
+            title: 'Receipts by payment method',
+            caption: 'Actual recorded receipts · finance assignments excluded',
+            kind: BusinessChartKind.donut,
+            values: [
+              for (final r in rows.where((r) => r.money('received').isPositive))
+                ChartValue(
+                  methods[r.integer('method')] ?? 'Other',
+                  r.money('received').paise,
+                ),
+            ],
+            onOpen: onMethod == null
+                ? null
+                : (i) => onMethod!(
+                    rows
+                        .where((r) => r.money('received').isPositive)
+                        .elementAt(i)
+                        .integer('method'),
+                  ),
+          ),
+          const SizedBox(height: 12),
+        ],
         for (final r in rows.where(
           (r) => r.money('received').isPositive || r.money('paid').isPositive,
         ))
@@ -215,39 +246,27 @@ class PaymentBoard extends StatelessWidget {
                             children: [
                               Text(
                                 methods[r.integer('method')] ?? 'Other',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontWeight: FontWeight.w700,
-                                  color: Pro.ink,
+                                  color: Pro.text(context),
                                 ),
                               ),
                               Text(
                                 'Paid out ${inr(r.money('paid'))}',
-                                style: const TextStyle(fontSize: 12),
+                                style: TextStyle(fontSize: 12),
                               ),
                             ],
                           ),
                         ),
                         Text(
                           inr(r.money('received')),
-                          style: const TextStyle(
-                            color: Pro.green,
+                          style: TextStyle(
+                            color: Pro.positive(context),
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 12),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: total == 0
-                            ? 0
-                            : r.money('received').paise / total,
-                        minHeight: 5,
-                        color: Pro.blue,
-                        backgroundColor: Pro.line,
-                      ),
                     ),
                   ],
                 ),
@@ -271,7 +290,7 @@ class MoneyPicture extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Row(
+        Row(
           children: [
             Icon(
               Icons.account_balance_wallet_outlined,
@@ -285,7 +304,7 @@ class MoneyPicture extends StatelessWidget {
                 style: TextStyle(
                   fontWeight: FontWeight.w800,
                   fontSize: 17,
-                  color: Pro.ink,
+                  color: Pro.text(context),
                 ),
               ),
             ),
@@ -302,13 +321,20 @@ class MoneyPicture extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         _balance(
+          context,
           'Customer LenDen pending',
           r.money('customerOutstanding'),
           Pro.green,
         ),
-        _balance('Supplier payable', r.money('supplierPayable'), Pro.red),
+        _balance(
+          context,
+          'Supplier payable',
+          r.money('supplierPayable'),
+          Pro.red,
+        ),
         if (r.optionalMoney('stockPurchaseValue') != null)
           _balance(
+            context,
             'Stock investment · incl. GST',
             r.money('stockPurchaseValue'),
             Pro.blue,
@@ -347,29 +373,30 @@ class MoneyPicture extends StatelessWidget {
       ],
     ),
   );
-  Widget _balance(String label, Money m, Color color) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 9),
-    child: Row(
-      children: [
-        Container(
-          width: 4,
-          height: 30,
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(3),
-          ),
+  Widget _balance(BuildContext context, String label, Money m, Color color) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        child: Row(
+          children: [
+            Container(
+              width: 4,
+              height: 30,
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(label, style: TextStyle(fontSize: 12))),
+            Text(
+              inr(m),
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                color: Pro.text(context),
+                fontSize: 16,
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 10),
-        Expanded(child: Text(label, style: const TextStyle(fontSize: 12))),
-        Text(
-          inr(m),
-          style: const TextStyle(
-            fontWeight: FontWeight.w800,
-            color: Pro.ink,
-            fontSize: 16,
-          ),
-        ),
-      ],
-    ),
-  );
+      );
 }

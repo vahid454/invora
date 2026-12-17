@@ -93,10 +93,7 @@ async function product(u: UnitOfWork, b: Row, recordId?: string): Promise<Row> {
   const categoryRow = (await u.list("categories")).find(
     (c) => c.name === category,
   );
-  check(
-    (await u.list("categories")).some((c) => c.name === category),
-    "Choose an existing category.",
-  );
+  check(categoryRow, "Choose an existing category.");
   check(
     (await u.list("brands")).some((c) => c.name === brand),
     "Choose an existing brand.",
@@ -129,6 +126,9 @@ async function product(u: UnitOfWork, b: Row, recordId?: string): Promise<Row> {
     warrantyMonths: Math.max(0, Number(b.warrantyMonths) || 0),
     sku: String(b.sku || `SKU-${id().slice(0, 8)}`),
     isActive: true,
+    ...(b.printedDescription === undefined ? {} : {
+      printedDescription: String(b.printedDescription ?? "").trim().slice(0, 240),
+    }),
   };
   delete row.repairServiceJobId;
   delete row.branchId; // Catalog models are shared; branchId only scopes approval requests.
@@ -381,6 +381,7 @@ async function receiveStock(
           80,
         ),
         labelSource: raw.labelSource ?? p.labelSource ?? null,
+        printedDescription: String(raw.printedDescription ?? "").trim().slice(0, 240),
         manufacturerSku: raw.manufacturerSku ?? p.manufacturerSku ?? "",
         ram: raw.ram ?? p.ram ?? "",
         storage: raw.storage ?? p.storage ?? "",
@@ -860,12 +861,23 @@ export async function getRoute(
       const rows = (await accounts(u, { ...q, filter: "owed" })).filter(
           (a) => a.id === p.id,
         ),
-        s = await requireRecord(u, "config", "settings"),
         shop = await requireRecord(u, "config", "business");
       check(rows.length > 0, "No amount is currently due from this customer.");
+      const remaining = decimal(rows.reduce((sum, row) => sum + money(row.lenaHai), 0));
+      const datedAmounts = new Map<string, number>();
+      for (const row of rows) {
+        for (const origin of row.origins ?? []) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(origin.businessDate ?? "")) continue;
+          datedAmounts.set(origin.businessDate,
+            (datedAmounts.get(origin.businessDate) ?? 0) + money(origin.remaining));
+        }
+      }
+      const dueDates = [...datedAmounts].sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, amount]) => `${date.split("-").reverse().join("/")} से — ₹${decimal(amount)} बाकी`);
+      const dateDetails = dueDates.length ? `\n\nबकाया विवरण:\n${dueDates.join("\n")}` : "";
       return {
         phone: p.phone,
-        message: `Hello ${p.name} Ji, this is a payment reminder from ${shop.tradeName}.\n\nYour shop balance due is INR ${decimal(rows.reduce((a, r) => a + money(r.lenaHai), 0))}. Please contact us to arrange payment, or share the payment reference if you have already paid. If you need more time, we can agree a suitable date.\n\nThank you.\n${shop.tradeName}\n${s.phone}`,
+        message: `नमस्ते ${p.name} जी,\n\n${shop.tradeName} पर आपका कुल ₹${remaining} भुगतान बाकी है।${dateDetails}\n\nकृपया जल्द भुगतान करें ताकि दुकान के रिकॉर्ड में डिफॉल्टर की स्थिति से बचा जा सके। यदि आपको और समय चाहिए, तो कृपया हमसे संपर्क करके बात करें।\n\nधन्यवाद,\n${shop.tradeName}`,
       };
     }
     const rows = await accounts(u, q);
@@ -1007,7 +1019,7 @@ export async function getRoute(
           "This label belongs to another shop.",
           404,
         );
-      let identity = await u.get(
+      const identity = await u.get(
         `identities/${hash(tail.toUpperCase())}`,
         false,
       );
@@ -1015,29 +1027,21 @@ export async function getRoute(
         !tail.includes("/") || identity,
         "Enter a valid IMEI, serial, barcode or shop label.",
       );
-      let unit = tail.includes("/")
-        ? null
-        : await u.get(`units/${tail}`, false);
-      if (identity?.unitId) unit = await u.get(`units/${identity.unitId}`);
+      const unit = identity?.unitId
+        ? await u.get(`units/${identity.unitId}`)
+        : tail.includes("/") ? null : await u.get(`units/${tail}`, false);
       if (unit) {
         u.branch(unit.branchId);
-        const safeUnit = stockVisibility(
-          u,
-          catalogStock(
-            unit,
-            await requireRecord(u, "products", unit.productVariantId),
-          ),
-        );
+        const product = await requireRecord(u, "products", unit.productVariantId);
+        const safeUnit = stockVisibility(u, catalogStock(unit, product));
         return {
           kind: "unit",
           id: unit.id,
           stockUnitId: unit.id,
           productVariantId: unit.productVariantId,
-          description: catalogStock(
-            unit,
-            await requireRecord(u, "products", unit.productVariantId),
-          ).description,
+          description: safeUnit.description,
           unit: safeUnit,
+          product: stockVisibility(u, product),
         };
       }
       const p =
@@ -1051,6 +1055,7 @@ export async function getRoute(
         id: p.id,
         productVariantId: p.id,
         description: p.name,
+        product: stockVisibility(u, p),
       };
     }
     if (parts[1] === "balances") {

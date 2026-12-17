@@ -25,6 +25,24 @@ class PurchasesPage extends StatelessWidget {
     body: PagedRecords(
       workspace: w,
       path: '/purchases',
+      desktopColumns: const [
+        'Purchase',
+        'Supplier invoice',
+        'Original date',
+        'Status',
+        'Total',
+      ],
+      desktopCells: (r) => [
+        r.text('number', 'Purchase draft'),
+        r.text('supplierInvoice'),
+        displayDate(r.text('businessDate')),
+        r.text('status'),
+        inr(r.money('total')),
+      ],
+      onDesktopOpen: (c, r, reload) async {
+        await navigate(c, PurchaseDetail(w: w, id: r.id));
+        reload();
+      },
       filters: {'from': initialFrom, 'to': initialTo},
       searchLabel: 'Supplier invoice / purchase number',
       header: [

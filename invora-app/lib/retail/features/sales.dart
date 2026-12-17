@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../application/workspace.dart';
 import '../domain/records.dart';
 import '../presentation/design.dart';
+import '../presentation/retail_components.dart';
 import '../presentation/async_views.dart';
 import '../presentation/documents.dart';
 import '../../inovra/domain/shop_models.dart' show newCommandId;
@@ -588,6 +589,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
       ),
     ),
     body: BodyList(
+      maxWidth: Ui.maxContent,
       children: [
         FormDraftStatus(draft: recovery),
         if (error != null) InfoBox(error!, error: true),
@@ -647,20 +649,19 @@ class _CheckoutPageState extends State<CheckoutPage> {
           ),
         Form(
           key: form,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: PosSections(
             children: [
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text(
+                    Text(
                       'CUSTOMER',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1,
-                        color: Pro.muted,
+                        color: Pro.secondary(context),
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -689,7 +690,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(
                           '${customer!.text('phone')} · ${customer!.text('address')}',
-                          style: const TextStyle(fontSize: 12),
+                          style: TextStyle(fontSize: 12),
                         ),
                       ),
                     if (customer != null) ...[
@@ -775,7 +776,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
                       if (billingDetails != null)
                         Text(
                           'Customer account: ${customer!.name}. Any unpaid amount stays in this customer’s LenDen.',
-                          style: const TextStyle(fontSize: 12),
+                          style: TextStyle(fontSize: 12),
                         ),
                     ],
                     const SizedBox(height: 12),
@@ -873,7 +874,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
                           ].where((s) => s.isNotEmpty).join(' · '),
                         ),
                         for (final id in l.identities)
-                          Text(id, style: const TextStyle(fontSize: 12)),
+                          Text(id, style: TextStyle(fontSize: 12)),
                         const SizedBox(height: 12),
                         DropdownButtonFormField<bool>(
                           initialValue: l.inclusive,
@@ -1185,8 +1186,8 @@ class _CheckoutPageState extends State<CheckoutPage> {
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           color: quote!.money('outstanding').isPositive
-                              ? const Color(0xFFFFF0E3)
-                              : const Color(0xFFE1F5ED),
+                              ? Pro.caution(context).withValues(alpha: .1)
+                              : Pro.positive(context).withValues(alpha: .1),
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: Column(
@@ -1203,7 +1204,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
                                   : quote!.money('outstanding').isPositive
                                   ? 'Only this unpaid customer amount will be added to LenDen. Payments, exchange, discount and provider finance are already accounted for.'
                                   : 'Customer contribution is settled. No new customer debt will be added to LenDen.',
-                              style: const TextStyle(fontSize: 12),
+                              style: TextStyle(fontSize: 12),
                             ),
                           ],
                         ),
@@ -1387,7 +1388,7 @@ class InvoiceDetail extends StatelessWidget {
                     r.text('number').isEmpty
                         ? 'Draft invoice'
                         : r.text('number'),
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: Colors.white,
                       fontSize: 20,
                       fontWeight: FontWeight.w700,
@@ -1396,7 +1397,7 @@ class InvoiceDetail extends StatelessWidget {
                   const SizedBox(height: 8),
                   Text(
                     inr(r.money('total')),
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: Colors.white,
                       fontSize: 32,
                       fontWeight: FontWeight.w800,
@@ -1404,7 +1405,7 @@ class InvoiceDetail extends StatelessWidget {
                   ),
                   Text(
                     displayDate(r.text('businessDate')),
-                    style: const TextStyle(color: Colors.white),
+                    style: TextStyle(color: Colors.white),
                   ),
                 ],
               ),
@@ -1444,6 +1445,18 @@ class InvoiceDetail extends StatelessWidget {
                 ),
                 icon: const Icon(Icons.picture_as_pdf_outlined),
                 label: const Text('Open / print / share invoice'),
+              ),
+            if (r.text('status') == 'Completed' && !w.api.isDemo)
+              OutlinedButton.icon(
+                onPressed: () => document(
+                  c,
+                  w,
+                  '/invoices/$id/pdf',
+                  'Thermal invoice ${r.text('number')}',
+                  query: const {'paper': '80mm'},
+                ),
+                icon: const Icon(Icons.receipt_long_outlined),
+                label: const Text('Print thermal invoice · 80 mm'),
               ),
             const Section('Notes'),
             if (r.text('note').isNotEmpty) InfoBox(r.text('note')),
@@ -1508,7 +1521,7 @@ class InvoiceDetail extends StatelessWidget {
                           in l.strings('identifiers').isNotEmpty
                               ? l.strings('identifiers')
                               : invoiceIdentities(l.text('identifiersJson')))
-                        Text(identity, style: const TextStyle(fontSize: 12)),
+                        Text(identity, style: TextStyle(fontSize: 12)),
                       KeyValue('Line total', inr(l.money('total'))),
                     ],
                   ),
@@ -1579,7 +1592,7 @@ class _DraftPostState extends State<DraftPost> {
               SelectableText(
                 const JsonEncoder.withIndent('  ')
                     .convert(result.child('request').json),
-                style: const TextStyle(fontSize: 12),
+                style: TextStyle(fontSize: 12),
               ),
             ],
           ),

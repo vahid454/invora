@@ -6,6 +6,8 @@ import '../domain/gateway.dart' show RetailFailure;
 import '../presentation/design.dart';
 import '../scanning/scan_input.dart';
 import '../presentation/money_views.dart';
+import '../presentation/retail_components.dart';
+import '../presentation/business_charts.dart';
 import '../presentation/workspace_views.dart';
 import 'parties.dart';
 import 'purchases.dart';
@@ -19,7 +21,7 @@ import 'ledger.dart' show LiveLedgerPage;
 import 'operations.dart';
 
 Future<void> scanForSale(BuildContext context, Workspace w) async {
-  final input = await readItem(context, scan);
+  final input = await readItem(context, (c) => scan(c, allowBoxPayload: true));
   if (input == null || !context.mounted) return;
   final code = input.code;
   if (code.isEmpty && input.label != null) {
@@ -42,9 +44,12 @@ Future<void> scanForSale(BuildContext context, Workspace w) async {
     if (unit != null && unit.text('status') != 'InStock') {
       throw const FormatException('This device is not available to sell.');
     }
-    final p = Record(
-      jsonOf(await w.api.get('/products/${r.text('productVariantId')}')),
-    );
+    final scannedProduct = r.child('product');
+    final p = scannedProduct.id.isNotEmpty
+        ? scannedProduct
+        : Record(
+            jsonOf(await w.api.get('/products/${r.text('productVariantId')}')),
+          );
     if (unit == null && p.flag('serialized')) {
       throw const FormatException(
         'Scan the individual device IMEI or serial label.',
@@ -120,6 +125,7 @@ class _OverviewPageState extends State<OverviewPage> {
     builder: (c, raw, reload) {
       final r = Record(jsonOf(raw));
       return BodyList(
+        maxWidth: Ui.maxContent,
         children: [
           ShortcutGrid(
             actions: [
@@ -183,121 +189,125 @@ class _OverviewPageState extends State<OverviewPage> {
                 : const SizedBox.shrink(),
           ),
           const SizedBox(height: 16),
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+          const PageIntro(
+            title: 'Statistics',
+            subtitle: 'A clear picture of your shop.',
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    const Icon(Icons.query_stats_rounded, color: Pro.blue),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Statistics',
-                        style: Theme.of(c).textTheme.titleLarge,
+                for (final choice in [
+                  'Today',
+                  'Yesterday',
+                  'This week',
+                  'This month',
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: ChoiceChip(
+                      label: Text(
+                        switch (choice) {
+                          'This week' => 'Week',
+                          'This month' => 'Month',
+                          _ => choice,
+                        },
+                        semanticsLabel: choice,
+                        style: const TextStyle(fontSize: 12),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final choice in [
-                      'Today',
-                      'Yesterday',
-                      'This week',
-                      'This month',
-                    ])
-                      ChoiceChip(
-                        label: Text(choice),
-                        selected: period == choice,
-                        onSelected: (_) => setState(() => period = choice),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${displayDate(periodFrom)} – ${displayDate(periodTo)} · This branch',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                StatisticRow(
-                  label: period == 'Today' ? 'SALES TODAY' : 'Net sales',
-                  value: inr(r.money('netSales')),
-                  icon: Icons.point_of_sale_rounded,
-                  tint: Pro.amber,
-                  detail:
-                      '${r.integer('invoices')} invoices · ${r.integer('phonesSold')} phones sold',
-                  onTap: w.can('sales.view')
-                      ? () => navigate(
-                          c,
-                          InvoicesPage(
-                            w: w,
-                            initialFrom: periodFrom,
-                            initialTo: periodTo,
-                          ),
-                        )
-                      : null,
-                ),
-                if (r.json.containsKey('purchaseValue'))
-                  StatisticRow(
-                    label: 'Purchase value',
-                    value: inr(r.money('purchaseValue')),
-                    detail:
-                        '${r.integer('purchaseInvoices')} completed purchases',
-                    icon: Icons.move_to_inbox_rounded,
-                    tint: const Color(0xFF7951A8),
-                    onTap: () => navigate(
-                      c,
-                      PurchasesPage(
-                        w: w,
-                        initialFrom: periodFrom,
-                        initialTo: periodTo,
-                      ),
-                    ),
-                  ),
-                if (r.json.containsKey('operatingProfit'))
-                  StatisticRow(
-                    label: 'Operating profit',
-                    value: inr(r.money('operatingProfit')),
-                    detail: 'After recorded expenses and stock losses; before income tax',
-                    icon: Icons.insights_outlined,
-                    tint: Pro.green,
-                    onTap: () => navigate(
-                      c,
-                      ReportsPage(
-                        w: w,
-                        initialFrom: periodFrom,
-                        initialTo: periodTo,
-                      ),
-                    ),
-                  ),
-                if (r.json.containsKey('grossProfit'))
-                  StatisticRow(
-                    label: 'Gross profit',
-                    value: inr(r.money('grossProfit')),
-                    detail: 'Sales less cost of sold items, before expenses',
-                    icon: Icons.trending_up_rounded,
-                    tint: Pro.green,
-                  ),
-                if (w.can('expenses.view'))
-                  StatisticRow(
-                    label: 'Expenses',
-                    value: inr(r.money('expenses')),
-                    icon: Icons.south_east_rounded,
-                    tint: Pro.red,
-                    onTap: () => navigate(
-                      c,
-                      ExpensesPage(
-                        w: w,
-                        initialFrom: periodFrom,
-                        initialTo: periodTo,
-                      ),
+                      showCheckmark: false,
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      selected: period == choice,
+                      onSelected: (_) => setState(() => period = choice),
                     ),
                   ),
               ],
             ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              '${displayDate(periodFrom)} – ${displayDate(periodTo)} · This branch',
+              style: Theme.of(c).textTheme.bodySmall,
+            ),
+          ),
+          SummaryGrid(
+            minWidth: 160,
+            children: [
+              MetricCard(
+                label: period == 'Today' ? 'SALES TODAY' : 'Net sales',
+                value: inr(r.money('netSales')),
+                icon: Icons.point_of_sale_rounded,
+                caption:
+                    '${r.integer('invoices')} invoices · ${r.integer('phonesSold')} phones sold',
+                onTap: w.can('sales.view')
+                    ? () => navigate(
+                        c,
+                        InvoicesPage(
+                          w: w,
+                          initialFrom: periodFrom,
+                          initialTo: periodTo,
+                        ),
+                      )
+                    : null,
+              ),
+              if (r.json.containsKey('purchaseValue'))
+                MetricCard(
+                  label: 'Purchase value',
+                  value: inr(r.money('purchaseValue')),
+                  icon: Icons.move_to_inbox_rounded,
+                  caption:
+                      '${r.integer('purchaseInvoices')} completed purchases',
+                  onTap: () => navigate(
+                    c,
+                    PurchasesPage(
+                      w: w,
+                      initialFrom: periodFrom,
+                      initialTo: periodTo,
+                    ),
+                  ),
+                ),
+              if (r.json.containsKey('operatingProfit'))
+                MetricCard(
+                  label: 'Operating profit',
+                  value: inr(r.money('operatingProfit')),
+                  icon: Icons.insights_outlined,
+                  tint: Pro.green,
+                  caption: 'After recorded expenses and stock losses; before income tax',
+                  onTap: () => navigate(
+                    c,
+                    ReportsPage(
+                      w: w,
+                      initialFrom: periodFrom,
+                      initialTo: periodTo,
+                    ),
+                  ),
+                ),
+              if (r.json.containsKey('grossProfit'))
+                MetricCard(
+                  label: 'Gross profit',
+                  value: inr(r.money('grossProfit')),
+                  icon: Icons.trending_up_rounded,
+                  tint: Pro.green,
+                  caption: 'Sales less cost of sold items, before expenses',
+                ),
+              if (w.can('expenses.view'))
+                MetricCard(
+                  label: 'Expenses',
+                  value: inr(r.money('expenses')),
+                  icon: Icons.south_east_rounded,
+                  tint: Pro.red,
+                  onTap: () => navigate(
+                    c,
+                    ExpensesPage(
+                      w: w,
+                      initialFrom: periodFrom,
+                      initialTo: periodTo,
+                    ),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 12),
           Pair(
@@ -629,6 +639,7 @@ class _ReportsPageState extends State<ReportsPage> {
       builder: (c, raw, reload) {
         final r = Record(jsonOf(raw));
         return BodyList(
+          maxWidth: Ui.maxContent,
           children: [
             Text(
               'Know what moves your shop.',
@@ -682,7 +693,7 @@ class _ReportsPageState extends State<ReportsPage> {
               icon: const Icon(Icons.date_range_outlined, size: 18),
               label: Text(
                 '${displayDate(from)} – ${displayDate(to)}',
-                style: const TextStyle(fontSize: 12),
+                style: TextStyle(fontSize: 12),
               ),
             ),
             Wrap(
@@ -801,6 +812,18 @@ class _ReportsPageState extends State<ReportsPage> {
                 onChanged: (v) => setState(() => dimension = v!),
               ),
               const SizedBox(height: 12),
+              BusinessChart(
+                title: 'Sales by $dimension',
+                caption: 'Net sales · selected period · includes returns',
+                values: [
+                  for (final item in r.child('breakdowns').records(dimension))
+                    ChartValue(
+                      item.text('label'),
+                      item.money('netSales').paise,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
               for (final item in r.child('breakdowns').records(dimension))
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
@@ -825,9 +848,9 @@ class _ReportsPageState extends State<ReportsPage> {
                         children: [
                           Text(
                             item.text('label'),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontWeight: FontWeight.w700,
-                              color: Pro.ink,
+                              color: Pro.text(context),
                             ),
                           ),
                           KeyValue(
@@ -871,6 +894,7 @@ class _ReportsPageState extends State<ReportsPage> {
               ),
               const SizedBox(height: 14),
               PaymentBoard(
+                showReceiptsChart: true,
                 rows: r.records('methods'),
                 onMethod: (m) => navigate(
                   c,
@@ -905,17 +929,17 @@ class _ReportsPageState extends State<ReportsPage> {
                             const Spacer(),
                             Text(
                               '${f.integer('invoices')} invoices',
-                              style: const TextStyle(fontSize: 12),
+                              style: TextStyle(fontSize: 12),
                             ),
                           ],
                         ),
                         const SizedBox(height: 12),
                         Text(
                           inr(f.money('assigned')),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 26,
                             fontWeight: FontWeight.w800,
-                            color: Pro.ink,
+                            color: Pro.text(context),
                           ),
                         ),
                         const Text(
@@ -951,6 +975,17 @@ class _ReportsPageState extends State<ReportsPage> {
                 ),
               ),
               const Section('Stock age · current inventory'),
+              BusinessChart(
+                title: 'Inventory ageing',
+                caption:
+                    'Current device counts, not sales in the selected period',
+                money: false,
+                values: [
+                  for (final item in r.records('aging'))
+                    ChartValue(item.text('label'), item.integer('devices')),
+                ],
+              ),
+
               for (final a in r.records('aging'))
                 Panel(
                   child: KeyValue(
@@ -959,6 +994,21 @@ class _ReportsPageState extends State<ReportsPage> {
                     strong: true,
                   ),
                 ),
+              if (r.records('daily').isNotEmpty) ...[
+                const SizedBox(height: 12),
+                BusinessChart(
+                  title: 'Daily net sales',
+                  caption: 'Recorded transaction dates · includes returns',
+                  kind: BusinessChartKind.line,
+                  values: [
+                    for (final item in r.records('daily'))
+                      ChartValue(
+                        displayDate(item.text('date')),
+                        item.money('netSales').paise,
+                      ),
+                  ],
+                ),
+              ],
               const Section('Best sellers · selected period'),
               for (final p in r.records('topProducts'))
                 Padding(
@@ -969,9 +1019,9 @@ class _ReportsPageState extends State<ReportsPage> {
                       children: [
                         Text(
                           p.text('description'),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontWeight: FontWeight.w700,
-                            color: Pro.ink,
+                            color: Pro.text(context),
                           ),
                         ),
                         KeyValue(

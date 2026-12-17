@@ -62,6 +62,27 @@ class PartiesPage extends StatelessWidget {
     body: PagedRecords(
       workspace: w,
       path: path,
+      desktopColumns: const [
+        'Customer / supplier',
+        'Mobile',
+        'Alternate mobile',
+        'Contact status',
+      ],
+      desktopCells: (r) => [
+        r.name,
+        r.text('phone'),
+        r.text('alternatePhone'),
+        customerContactStatusLabel(r.text('safetyStatus')),
+      ],
+      onDesktopLongPress: (c, r) => copyCustomerPhone(c, r),
+      onDesktopOpen: (c, r, reload) async {
+        if (choosing) {
+          Navigator.pop(c, r);
+          return;
+        }
+        await navigate(c, PartyProfile(w: w, person: r, supplier: supplier));
+        reload();
+      },
       searchLabel: 'Name or either mobile number',
       header: [
         Padding(
@@ -78,10 +99,10 @@ class PartiesPage extends StatelessWidget {
       row: (ctx, r, reload) => Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Material(
-          color: Colors.white,
+          color: Pro.surface(context),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Pro.line),
+            side: BorderSide(color: Pro.border(context)),
           ),
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(
@@ -89,7 +110,7 @@ class PartiesPage extends StatelessWidget {
               vertical: 9,
             ),
             leading: CircleAvatar(
-              backgroundColor: const Color(0xFFEDF3FF),
+              backgroundColor: Pro.tint(context),
               foregroundColor: Pro.blue,
               child: Text(
                 r.name.isEmpty ? '?' : r.name.substring(0, 1).toUpperCase(),
@@ -97,8 +118,8 @@ class PartiesPage extends StatelessWidget {
             ),
             title: Text(
               r.name,
-              style: const TextStyle(
-                color: Pro.ink,
+              style: TextStyle(
+                color: Pro.text(context),
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -751,7 +772,7 @@ class _SafetyPageState extends State<SafetyPage> {
         if (current.text('safetyNote').isNotEmpty)
           Text(
             'Previous reason: ${current.text('safetyNote')}',
-            style: const TextStyle(fontSize: 12),
+            style: TextStyle(fontSize: 12),
           ),
       ],
     ];

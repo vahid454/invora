@@ -42,6 +42,7 @@ class RetailApp extends StatefulWidget {
 class _RetailAppState extends State<RetailApp> {
   late final TokenVault vault = widget.vault ?? const DeviceVault();
   final navigatorKey = GlobalKey<NavigatorState>();
+  late final appearance = AppearanceController(vault);
   void bind(RetailGateway api) {
     if (api is ApiGateway) {
       api.onSessionExpired = () {
@@ -59,11 +60,22 @@ class _RetailAppState extends State<RetailApp> {
   }
 
   RetailGateway? gateway;
+  Workspace? _workspace;
+  Workspace workspaceFor(RetailGateway api) {
+    if (_workspace == null ||
+        !identical(_workspace!.api, api) ||
+        _workspace!.closed) {
+      _workspace = Workspace(api);
+    }
+    return _workspace!;
+  }
+
   bool loading = true;
   String? error;
   @override
   void initState() {
     super.initState();
+    unawaited(appearance.restore());
     restore();
   }
 
@@ -107,44 +119,61 @@ class _RetailAppState extends State<RetailApp> {
   @override
   void dispose() {
     gateway?.dispose();
+    appearance.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    locale: const Locale('en', 'GB'),
-    localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    supportedLocales: const [Locale('en', 'GB')],
-    navigatorKey: navigatorKey,
-    title: 'Invora',
-    debugShowCheckedModeBanner: false,
-    theme: Pro.theme,
-    home: loading
-        ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-        : gateway != null
-        ? gateway!.user?.requiresPasswordChange == true
-              ? PasswordPage(
-                  w: Workspace(gateway!),
-                  requiredChange: true,
-                  onLogout: leave,
-                  onChanged: () async {
-                    if (mounted) setState(() {});
-                  },
-                )
-              : ShopShell(
-                  key: ObjectKey(gateway),
-                  w: Workspace(gateway!),
-                  onLogout: leave,
-                )
-        : LoginPage(
-            vault: vault,
-            initialError: error,
-            onConnected: (api) => setState(() {
-              gateway = api;
-              bind(api);
-              error = null;
-            }),
-          ),
+  Widget build(BuildContext context) => AppearanceScope(
+    controller: appearance,
+    child: ListenableBuilder(
+      listenable: appearance,
+      builder: (context, _) => MaterialApp(
+        locale: const Locale('en', 'GB'),
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        supportedLocales: const [Locale('en', 'GB')],
+        navigatorKey: navigatorKey,
+        title: 'Invora',
+        debugShowCheckedModeBanner: false,
+        theme: Pro.theme,
+        darkTheme: Pro.darkTheme,
+        themeMode: appearance.mode,
+        themeAnimationDuration:
+            WidgetsBinding
+                .instance
+                .platformDispatcher
+                .accessibilityFeatures
+                .disableAnimations
+            ? Duration.zero
+            : Ui.motion,
+        home: loading
+            ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+            : gateway != null
+            ? gateway!.user?.requiresPasswordChange == true
+                  ? PasswordPage(
+                      w: Workspace(gateway!),
+                      requiredChange: true,
+                      onLogout: leave,
+                      onChanged: () async {
+                        if (mounted) setState(() {});
+                      },
+                    )
+                  : ShopShell(
+                      key: ObjectKey(gateway),
+                      w: workspaceFor(gateway!),
+                      onLogout: leave,
+                    )
+            : LoginPage(
+                vault: vault,
+                initialError: error,
+                onConnected: (api) => setState(() {
+                  gateway = api;
+                  bind(api);
+                  error = null;
+                }),
+              ),
+      ),
+    ),
   );
 }
 
@@ -236,13 +265,13 @@ class _LoginPageState extends State<LoginPage> {
             children: [
               const Brand(),
               const SizedBox(height: 36),
-              const Text(
+              Text(
                 'One shop.\nEverything in hand.',
                 style: TextStyle(
                   fontSize: 34,
                   fontWeight: FontWeight.w800,
                   letterSpacing: -1,
-                  color: Pro.ink,
+                  color: Pro.text(context),
                 ),
               ),
               const SizedBox(height: 12),
@@ -256,12 +285,12 @@ class _LoginPageState extends State<LoginPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Text(
+                      Text(
                         'Welcome back',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
-                          color: Pro.ink,
+                          color: Pro.text(context),
                         ),
                       ),
                       const SizedBox(height: 20),
@@ -409,7 +438,7 @@ class _LoginPageState extends State<LoginPage> {
               ),
               const SizedBox(height: 18),
               const Text(
-                'INVORA 3.13.12 · YOUR SHOP, CONNECTED',
+                'INVORA 3.15.0 · YOUR SHOP, CONNECTED',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 10, letterSpacing: 1.2),
               ),
@@ -431,7 +460,7 @@ class ShopShell extends StatefulWidget {
 
 class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
   Timer? reviewTimer;
-  bool foreground = true;
+  bool foreground = true, railExpanded = true;
   int tab = 0;
   String _pageBranch = '';
   final _visitedTabs = <int>{0};
@@ -525,17 +554,17 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
                 w.business.text('tradeName', 'Invora'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: Pro.text(context),
                 ),
               ),
               Text(
                 'Invora · ${w.branchName}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: Color(0xFFD2F1E9)),
+                style: TextStyle(fontSize: 11, color: Pro.secondary(context)),
               ),
             ],
           ),
@@ -655,9 +684,19 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
         ),
         body: Row(
           children: [
-            if (MediaQuery.sizeOf(context).width >= 1000)
+            if (MediaQuery.sizeOf(context).width >= Ui.desktop)
               NavigationRail(
-                extended: true,
+                extended: railExpanded,
+                minExtendedWidth: 228,
+                leading: IconButton(
+                  tooltip: railExpanded
+                      ? 'Collapse navigation'
+                      : 'Expand navigation',
+                  onPressed: () => setState(() => railExpanded = !railExpanded),
+                  icon: Icon(
+                    railExpanded ? Icons.menu_open_rounded : Icons.menu_rounded,
+                  ),
+                ),
                 selectedIndex: tab,
                 onDestinationSelected: (v) => selectTab(v),
                 destinations: const [
@@ -690,17 +729,17 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
                   if (w.api.isDemo)
                     Container(
                       width: double.infinity,
-                      color: const Color(0xFFFFF3D9),
+                      color: Pro.caution(context).withValues(alpha: .1),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 18,
                         vertical: 8,
                       ),
-                      child: const Text(
+                      child: Text(
                         'DEMO SHOP · Training data only · Resets when closed',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: Pro.amber,
+                          color: Pro.caution(context),
                         ),
                       ),
                     ),
@@ -757,7 +796,7 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
             ),
           ],
         ),
-        bottomNavigationBar: MediaQuery.sizeOf(context).width >= 1000
+        bottomNavigationBar: MediaQuery.sizeOf(context).width >= Ui.desktop
             ? null
             : NavigationBar(
                 selectedIndex: tab,
@@ -800,6 +839,7 @@ class SalesHub extends StatelessWidget {
   const SalesHub({super.key, required this.w});
   @override
   Widget build(BuildContext context) => BodyList(
+    maxWidth: Ui.maxContent,
     children: [
       Text(
         'Make a sale. Keep it clear.',
@@ -880,6 +920,7 @@ class WorkspaceMenu extends StatelessWidget {
   );
   @override
   Widget build(BuildContext context) => BodyList(
+    maxWidth: Ui.maxContent,
     children: [
       ShopIdentity(
         name: w.business.text('tradeName', 'Your workspace'),
@@ -1069,6 +1110,11 @@ class WorkspaceMenu extends StatelessWidget {
           ),
       ]),
       const Section('Your account'),
+      if (AppearanceScope.maybeOf(context) != null) ...[
+        const Section('Appearance'),
+        const AppearancePicker(),
+        const SizedBox(height: 12),
+      ],
       MenuTile(
         title: 'Pending actions',
         subtitle: 'Review interrupted saves',
@@ -1103,7 +1149,7 @@ class WorkspaceMenu extends StatelessWidget {
       ),
       const SizedBox(height: 12),
       const Text(
-        'Invora 3.13.12 · Your shop, connected',
+        'Invora 3.15.0 · Your shop, connected',
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 12),
       ),

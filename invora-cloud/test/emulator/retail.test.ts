@@ -353,6 +353,8 @@ test("opening stock and scan return full model and identity", async () => {
     branchId: "main",
   });
   assert.equal(scan.kind, "unit");
+  assert.equal(scan.product.id, scan.productVariantId);
+  assert.equal(scan.product.name, "Phone or charger");
   const detail = await f.get(`/inventory/${scan.stockUnitId}/details`, {
     branchId: "main",
   });
@@ -539,7 +541,13 @@ test('LenDen contact statuses exclude reminders and collection PDFs, preserve de
   await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'In',amount:'100',businessDate:'2026-12-02',method:1});
   assert.equal((await f.get('/lenden/accounts')).items[0].netBalance,'400.00');
   await f.post(`/customers/${pid}/safety`,{status:'Clear',reason:'Owner reviewed again',expectedStatus:status});
-  assert((await f.get(`/lenden/accounts/${pid}/reminder`)).message);
+  const reminder = await f.get(`/lenden/accounts/${pid}/reminder`);
+  assert.equal(reminder.phone, '9876500001');
+  assert.equal(reminder.message, 'नमस्ते Customer जी,\n\nTest Mobile Shop पर आपका कुल ₹400.00 भुगतान बाकी है।\n\nबकाया विवरण:\n01/12/2026 से — ₹400.00 बाकी\n\nकृपया जल्द भुगतान करें ताकि दुकान के रिकॉर्ड में डिफॉल्टर की स्थिति से बचा जा सके। यदि आपको और समय चाहिए, तो कृपया हमसे संपर्क करके बात करें।\n\nधन्यवाद,\nTest Mobile Shop');
+  await f.post('/lenden/entries',{branchId:'main',customerId:pid,direction:'Out',amount:'200',businessDate:'2026-12-03'});
+  const multiple = await f.get(`/lenden/accounts/${pid}/reminder`);
+  assert.match(multiple.message, /कुल ₹600.00/);
+  assert(multiple.message.includes('01/12/2026 से — ₹400.00 बाकी\n03/12/2026 से — ₹200.00 बाकी'));
  }
 });
 test('contact-status edits enforce permissions, tenant ownership, reasons and stale-state checks',async()=>{
@@ -3847,6 +3855,24 @@ async function staffHttpFixture() {
  };
  return {...f,request,signIn,close:()=>new Promise<void>(resolve=>server.close(()=>resolve()))};
 }
+test("posted invoices print as A4 or 80 mm through the authenticated invoice route", async () => {
+  const f = await staffHttpFixture();
+  try {
+    const added = await quick(f);
+    const customerId = await customer(f);
+    const bill = await sell(f, customerId, added.product.id);
+    const path = `/invoices/${bill.id}/pdf`;
+    const a4 = await f.request(path);
+    const roll = await f.request(`${path}?paper=80mm`);
+    assert.equal(a4.status, 200, a4.ok ? undefined : await a4.text());
+    assert.equal(roll.status, 200, roll.ok ? undefined : await roll.text());
+    assert.match(roll.headers.get("content-type") ?? "", /application\/pdf/);
+    assert.match(Buffer.from(await roll.arrayBuffer()).toString("latin1"), /\/MediaBox \[0 0 226\.77/);
+    assert.notEqual((await f.request(`${path}?paper=80mm`, undefined, "")).status, 200);
+  } finally {
+    await f.close();
+  }
+});
 test('staff mobile/password sign-in, verification, forced change and owner reset work without storing credentials',async()=>{
  const f=await staffHttpFixture();
  const email=`staff-login-${randomUUID()}@example.test`,phone='+918777777701',initial='Temporary-Password-123',chosen='Private-Password-456',reset='Owner-Temporary-789';

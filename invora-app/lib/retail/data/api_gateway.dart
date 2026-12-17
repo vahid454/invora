@@ -10,6 +10,14 @@ import '../domain/records.dart';
 import 'token_vault.dart';
 import '../application/form_draft.dart';
 
+Object? _copyResponse(Object? value) => switch (value) {
+  Map<String, dynamic> fields => fields.map(
+    (key, entry) => MapEntry(key, _copyResponse(entry)),
+  ),
+  List<dynamic> items => items.map(_copyResponse).toList(),
+  _ => value,
+};
+
 /// Native bearer sessions. Never writes tokens, passwords or customer data to
 /// plain preferences. Monetary requests use the API's decimal-string contract.
 class ApiGateway implements RetailGateway, DraftGateway {
@@ -276,7 +284,7 @@ class ApiGateway implements RetailGateway, DraftGateway {
     }
     try {
       final value = await request;
-      return value == null ? null : jsonDecode(jsonEncode(value));
+      return _copyResponse(value);
     } finally {
       if (identical(_reads[readKey], request)) _reads.remove(readKey);
     }

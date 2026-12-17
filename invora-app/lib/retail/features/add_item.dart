@@ -52,6 +52,7 @@ class _PhoneFields {
     if (evidence != null) 'manufacturerPartNumber': evidence!.get('partNumber'),
     if (evidence != null) 'manufactured': evidence!.get('manufactured'),
     if (evidence != null) 'modelCode': evidence!.get('modelCode'),
+    if (evidence != null) 'printedDescription': evidence!.get('description'),
     'device': {
       if (imei.text.trim().isNotEmpty) 'imei1': imei.text.trim(),
       if (imei2.text.trim().isNotEmpty) 'imei2': imei2.text.trim(),
@@ -378,13 +379,14 @@ class _AddItemPageState extends State<AddItemPage> {
           )
           .map(
             (d) => DeviceLabel({
+              ...?d.evidence?.fields,
               'imei1': d.imei.text.trim(),
               'imei2': d.imei2.text.trim(),
               'serial': d.serial.text.trim(),
               'ram': d.ram.text.trim(),
               'storage': d.storage.text.trim(),
               'color': d.color.text.trim(),
-            }, source: 'Reviewed receiving details'),
+            }, source: d.evidence?.source ?? 'Reviewed receiving details'),
           )
           .toList(),
     );
@@ -502,6 +504,7 @@ class _AddItemPageState extends State<AddItemPage> {
         'supplierBillReference': supplierReference.text.trim(),
         if (evidence != null) 'labelSource': evidence!.source,
         if (evidence != null) 'manufacturerSku': evidence!.get('sku'),
+        if (evidence != null) 'printedDescription': evidence!.get('description'),
         'category': category,
         'brand': brand,
         'taxRateId': taxId,

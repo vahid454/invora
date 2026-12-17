@@ -25,6 +25,10 @@ void main() {
   testWidgets('statistics period updates actual query and invoice drill-down', (
     t,
   ) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
     final api = PeriodSpy(), w = Workspace(api);
     await w.load();
     await t.pumpWidget(
@@ -36,6 +40,10 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
+    final firstPeriod = t.getRect(find.widgetWithText(ChoiceChip, 'Today'));
+    final lastPeriod = t.getRect(find.widgetWithText(ChoiceChip, 'Month'));
+    expect(firstPeriod.top, lastPeriod.top);
+    expect(lastPeriod.right, lessThanOrEqualTo(390));
     expect(api.queries.last['from'], today());
     final yesterday = find.widgetWithText(ChoiceChip, 'Yesterday');
     await t.ensureVisible(yesterday);
@@ -44,7 +52,7 @@ void main() {
     final expected = day(DateTime.now().subtract(const Duration(days: 1)));
     expect(api.queries.last['from'], expected);
     expect(api.queries.last['to'], expected);
-    final sales = find.widgetWithText(StatisticRow, 'Net sales');
+    final sales = find.text('Net sales');
     await t.ensureVisible(sales);
     await t.tap(sales);
     await t.pumpAndSettle();
