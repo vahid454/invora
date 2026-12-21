@@ -6,20 +6,51 @@ import '../data/token_vault.dart';
 abstract final class Ui {
   static const space = 8.0, gutter = 16.0, radius = 16.0;
   static const touch = 48.0, desktop = 1000.0, maxContent = 1240.0;
-  static const motion = Duration(milliseconds: 180);
+  static const motion = Duration(milliseconds: 140);
   static Duration duration(BuildContext c) =>
       MediaQuery.disableAnimationsOf(c) ? Duration.zero : motion;
 }
 
+class _ShopAndroidTransition extends PredictiveBackPageTransitionsBuilder {
+  const _ShopAndroidTransition();
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 210);
+}
+
+class _ShopDesktopTransition extends PageTransitionsBuilder {
+  const _ShopDesktopTransition();
+
+  @override
+  Duration get transitionDuration => Ui.motion;
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return FadeTransition(
+      opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
+      child: child,
+    );
+  }
+}
+
 abstract final class ShopTheme {
   static const emerald = Color(0xFF123E34), active = Color(0xFF0F766E);
-  static ThemeData light() => build(Brightness.light);
-  static ThemeData dark() => build(Brightness.dark);
+  static final _light = build(Brightness.light);
+  static ThemeData light() => _light;
+  static final _dark = build(Brightness.dark);
+  static ThemeData dark() => _dark;
   static ThemeData build(Brightness brightness) {
     final dark = brightness == Brightness.dark;
     final ink = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
     final muted = dark ? const Color(0xFFACBAD0) : const Color(0xFF64748B);
-    final surface = dark ? const Color(0xFF172433) : Colors.white;
+    final surface = dark ? const Color(0xFF17282B) : Colors.white;
     final border = dark ? const Color(0xFF344356) : const Color(0xFFE2E8F0);
     final primary = dark ? const Color(0xFF6DDAC0) : active;
     final scheme =
@@ -41,12 +72,20 @@ abstract final class ShopTheme {
     );
     return ThemeData(
       useMaterial3: true,
+      pageTransitionsTheme: PageTransitionsTheme(
+        builders: {
+          ...const PageTransitionsTheme().builders,
+          TargetPlatform.android: const _ShopAndroidTransition(),
+          TargetPlatform.windows: const _ShopDesktopTransition(),
+          TargetPlatform.linux: const _ShopDesktopTransition(),
+        },
+      ),
       brightness: brightness,
       fontFamily: 'NotoSans',
       colorScheme: scheme,
       scaffoldBackgroundColor: dark
-          ? const Color(0xFF0F172A)
-          : const Color(0xFFF5F7FA),
+          ? const Color(0xFF101B20)
+          : const Color(0xFFF4F8F6),
       visualDensity: VisualDensity.standard,
       textTheme: TextTheme(
         headlineLarge: TextStyle(
@@ -91,7 +130,8 @@ abstract final class ShopTheme {
         foregroundColor: ink,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        scrolledUnderElevation: 0,
+        scrolledUnderElevation: 2,
+        shadowColor: const Color(0x24103730),
         titleTextStyle: TextStyle(
           fontFamily: 'NotoSans',
           fontSize: 18,
@@ -101,7 +141,11 @@ abstract final class ShopTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: surface,
+        fillColor: dark ? const Color(0xFF102023) : const Color(0xFFF7FAF9),
+        floatingLabelStyle: TextStyle(
+          color: primary,
+          fontWeight: FontWeight.w700,
+        ),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 14,
           vertical: 15,
@@ -118,6 +162,8 @@ abstract final class ShopTheme {
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: primary, width: 2),
         ),
+        helperMaxLines: 3,
+        errorMaxLines: 4,
         labelStyle: TextStyle(fontSize: 13, color: muted),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -159,9 +205,9 @@ abstract final class ShopTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 72,
+        height: 68,
         backgroundColor: surface,
-        indicatorColor: primary.withValues(alpha: .14),
+        indicatorColor: primary.withValues(alpha: .20),
         surfaceTintColor: Colors.transparent,
         labelTextStyle: WidgetStateProperty.all(
           TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: ink),
@@ -169,7 +215,7 @@ abstract final class ShopTheme {
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: surface,
-        indicatorColor: primary.withValues(alpha: .14),
+        indicatorColor: primary.withValues(alpha: .20),
         selectedIconTheme: IconThemeData(color: primary),
         unselectedIconTheme: IconThemeData(color: muted),
         selectedLabelTextStyle: TextStyle(

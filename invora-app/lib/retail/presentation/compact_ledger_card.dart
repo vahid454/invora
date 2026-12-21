@@ -92,6 +92,9 @@ class CompactLedgerCard extends StatelessWidget {
     return CustomerPhoneCopy(
       person: r,
       child: Panel(
+        color: selected
+            ? Color.alphaBlend(Pro.tint(context), Pro.surface(context))
+            : null,
         padding: const EdgeInsets.all(12),
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -228,7 +231,7 @@ class CompactLedgerCard extends StatelessWidget {
                     ),
                     if (!stacked) ...[
                       const SizedBox(width: 8),
-                      Flexible(child: amount),
+                      Expanded(child: amount),
                     ],
                   ],
                 ),
@@ -241,12 +244,15 @@ class CompactLedgerCard extends StatelessWidget {
                 ),
                 if (note.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.only(top: 6),
                     child: Text(
                       'Note: $note',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Pro.secondary(context),
+                      ),
                     ),
                   ),
                 if (r.flag('filteredSources'))
@@ -262,8 +268,8 @@ class CompactLedgerCard extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
                       '${customerContactStatusLabel(r.text('safetyStatus'))} · reminders off',
-                      style: const TextStyle(
-                        color: Pro.red,
+                      style: TextStyle(
+                        color: Pro.negative(context),
                         fontWeight: FontWeight.w700,
                         fontSize: 12,
                       ),

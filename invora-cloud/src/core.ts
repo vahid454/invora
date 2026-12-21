@@ -266,7 +266,9 @@ export function openOrigins(entries: Row[]): Row[] {
   const groups = new Map<string, Row[]>();
   for (const entry of entries) {
     const key = `${entry.partyId ?? ""}:${entry.branchId ?? ""}`;
-    groups.set(key, [...(groups.get(key) ?? []), entry]);
+    const group = groups.get(key);
+    if (group) group.push(entry);
+    else groups.set(key, [entry]);
   }
   if (groups.size > 1)
     return [...groups.values()].flatMap((group) => openOrigins(group));
@@ -310,14 +312,14 @@ export function openOrigins(entries: Row[]): Row[] {
       credit -= used;
       if (debit > used) sources.push({ ...e, remaining: debit - used });
     }
+    if (!received) continue;
     let left = received;
     const target = e.targetSourceId
       ? sources.filter((s) => s.sourceId === e.targetSourceId)
       : [];
-    const repaymentOrder = [
-      ...target,
-      ...sources.filter((s) => !target.includes(s)),
-    ];
+    const repaymentOrder = target.length
+      ? [...target, ...sources.filter((s) => s.sourceId !== e.targetSourceId)]
+      : sources;
     for (const s of repaymentOrder) {
       const used = Math.min(s.remaining, left);
       s.remaining -= used;

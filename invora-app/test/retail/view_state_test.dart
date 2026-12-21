@@ -15,7 +15,8 @@ import 'package:smart_plaza/retail/presentation/design.dart';
 class StateGateway extends DemoGateway {
   final requests = <Json>[];
   int count = 55;
-  StateGateway() {
+  final bool combinedTotals;
+  StateGateway({this.combinedTotals = false}) {
     customers.clear();
     accounts.clear();
     for (var i = 0; i < count; i++) {
@@ -48,6 +49,12 @@ class StateGateway extends DemoGateway {
         'page': page,
         'pageSize': size,
         'totalItems': count,
+        if (combinedTotals && path == '/lenden/accounts')
+          'summary': {
+            'accounts': count,
+            'lenaHai': '${count * 1000}.00',
+            'denaHai': '0.00',
+          },
       };
     }
     return super.get(path, query: query);
@@ -228,11 +235,18 @@ void main() {
     },
   );
 
-  for (final action in ['Note', 'Promise', 'Edit note', 'Status']) {
+  for (final (action, combined) in [
+    ('Note', false),
+    ('Promise', false),
+    ('Edit note', false),
+    ('Status', false),
+    ('Edit note', true),
+    ('Status', true),
+  ]) {
     testWidgets(
-      '$action returns to the same LenDen tab, filtered page, expanded customer and scroll',
+      '$action returns to the same LenDen tab, filtered page, expanded customer and scroll (combined totals: $combined)',
       (t) async {
-        final api = StateGateway();
+        final api = StateGateway(combinedTotals: combined);
         for (final row in api.accounts) {
           row['latestNote'] = 'Initial state note';
         }

@@ -45,9 +45,11 @@ class Workspace extends ChangeNotifier {
       final signature =
           '$scope-${row.integer('pending')}-${row.text('latestAtUtc')}';
       if (_reviewSignature != signature) {
+        // The initial badge arrives alongside the first page load.
+        // Only subsequent changes invalidate already-displayed reviews.
+        if (_reviewSignature.isNotEmpty) refreshRevision++;
         _reviewSignature = signature;
         pendingOwnerReviews = row.integer('pending');
-        refreshRevision++;
         notifyListeners();
       }
     } catch (_) {

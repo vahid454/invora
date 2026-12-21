@@ -14,6 +14,8 @@ import 'package:smart_plaza/retail/features/sales.dart';
 import 'package:smart_plaza/retail/retail_app.dart';
 import 'package:smart_plaza/retail/presentation/design.dart';
 
+import 'api_gateway_test.dart' show MemoryVault;
+
 void main() {
   setUpAll(() async {
     final fonts = FontLoader('NotoSans')
@@ -45,6 +47,11 @@ void main() {
       await w.catalog();
       addTearDown(w.dispose);
       final screens = <String, Widget>{
+        'login': LoginPage(vault: MemoryVault(), onConnected: (_) {}),
+        'sell': Screen(
+          title: 'Sell',
+          body: SalesHub(w: w),
+        ),
         'overview': Screen(
           title: 'Overview',
           body: OverviewPage(w: w, sell: () {}, ledger: () {}, stock: () {}),

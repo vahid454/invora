@@ -41,11 +41,12 @@ abstract final class Pro {
   }
 }
 
-String inr(Money value) => NumberFormat.currency(
+final _currency = NumberFormat.currency(
   locale: 'en_IN',
   symbol: '₹',
   decimalDigits: 2,
-).format(value.paise / 100);
+);
+String inr(Money value) => _currency.format(value.paise / 100);
 String displayDate(String value) {
   final d = DateTime.tryParse(value);
   return d == null ? 'Not set' : DateFormat('dd/MM/yyyy').format(d);
@@ -179,6 +180,9 @@ class Panel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     color: color ?? Pro.surface(context),
+    elevation: Pro.isDark(context) ? 0 : 2,
+    shadowColor: const Color(0x24103730),
+    surfaceTintColor: Colors.transparent,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(Ui.radius),
       side: BorderSide(color: Pro.border(context).withValues(alpha: .7)),
@@ -199,7 +203,15 @@ class Section extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 12,
       children: [
-        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        Container(
+          padding: const EdgeInsets.only(left: 10),
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(color: Pro.active(context), width: 3),
+            ),
+          ),
+          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+        ),
         if (trailing != null) trailing!,
       ],
     ),

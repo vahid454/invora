@@ -218,7 +218,10 @@ class _InventoryPageState extends State<InventoryPage> {
       }
       final raw = await widget.w.api.get(
         '/inventory/stock',
-        query: widget.w.query({'productVariantId': p.id, 'availableOnly': true}),
+        query: widget.w.query({
+          'productVariantId': p.id,
+          'availableOnly': true,
+        }),
       );
       final row = recordsOf(jsonOf(raw)['items'])
           .where((r) => r.text('productVariantId') == p.id)
@@ -562,21 +565,21 @@ class _InventoryPageState extends State<InventoryPage> {
                       leading: Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: Pro.blue.withValues(alpha: .08),
+                          color: Pro.tint(context),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Icon(
                           r.flag('serialized')
                               ? Icons.smartphone_rounded
                               : Icons.inventory_2_outlined,
-                          color: Pro.blue,
+                          color: Pro.active(context),
                         ),
                       ),
                       title: Text(
                         r.name,
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
-                          color: Pro.blue,
+                          color: Pro.text(context),
                         ),
                       ),
                       subtitle: Column(
@@ -590,14 +593,21 @@ class _InventoryPageState extends State<InventoryPage> {
                             style: TextStyle(fontSize: 12),
                           ),
                           const SizedBox(height: 6),
-                          Text(
-                            '${r.integer('availableQuantity')} available · ${r.integer('soldQuantity')} sold',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: r.integer('availableQuantity') > 0
-                                  ? Pro.green
-                                  : Pro.red,
-                            ),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              Tag(
+                                "${r.integer('availableQuantity')} available",
+                                color: r.integer('availableQuantity') > 0
+                                    ? Pro.positive(context)
+                                    : Pro.negative(context),
+                              ),
+                              Tag(
+                                "${r.integer('soldQuantity')} sold",
+                                color: Pro.secondary(context),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -1190,7 +1200,10 @@ class ProductStockDetail extends StatelessWidget {
                   KeyValue('Category', model.text('category')),
                   KeyValue('Brand', model.text('brand')),
                   if (model.text('printedDescription').isNotEmpty)
-                    KeyValue('Printed description', model.text('printedDescription')),
+                    KeyValue(
+                      'Printed description',
+                      model.text('printedDescription'),
+                    ),
                   KeyValue('HSN', model.text('hsn')),
                   KeyValue('GST rate', '${model.text('rate')}%'),
                   KeyValue('Selling price', inr(model.money('sellingPrice'))),
