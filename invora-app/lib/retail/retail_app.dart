@@ -147,7 +147,7 @@ class _RetailAppState extends State<RetailApp> {
             ? Duration.zero
             : Ui.motion,
         home: loading
-            ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+            ? const _OpeningShop()
             : gateway != null
             ? gateway!.user?.requiresPasswordChange == true
                   ? PasswordPage(
@@ -172,6 +172,33 @@ class _RetailAppState extends State<RetailApp> {
                   error = null;
                 }),
               ),
+      ),
+    ),
+  );
+}
+
+class _OpeningShop extends StatelessWidget {
+  const _OpeningShop();
+
+  @override
+  Widget build(BuildContext context) => const Scaffold(
+    body: Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Brand(),
+            SizedBox(height: 20),
+            SizedBox(
+              width: 152,
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                semanticsLabel: 'Opening Invora',
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -263,23 +290,54 @@ class _LoginPageState extends State<LoginPage> {
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
             children: [
-              const Brand(),
-              const SizedBox(height: 36),
-              Text(
-                'One shop.\nEverything in hand.',
-                style: TextStyle(
-                  fontSize: 34,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -1,
-                  color: Pro.text(context),
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: 1),
+                duration: Ui.duration(context),
+                curve: Curves.easeOutCubic,
+                builder: (_, value, child) => Transform.translate(
+                  offset: Offset(0, (1 - value) * 10),
+                  child: child,
+                ),
+                child: const Brand(),
+              ),
+              const SizedBox(height: 22),
+              Container(
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF093D38), Color(0xFF087469)],
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.storefront_rounded,
+                      color: Color(0xFFADFFDB),
+                      size: 32,
+                    ),
+                    SizedBox(height: 16),
+                    Text(
+                      'One shop.\nEverything in hand.',
+                      style: TextStyle(
+                        fontSize: 27,
+                        height: 1.15,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -.8,
+                        color: Pro.isDark(context)
+                            ? Pro.text(context)
+                            : Colors.white,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 12),
-              const Text(
-                'Billing, stock, customer accounts and your team — together in Invora.',
-              ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 14),
               Panel(
+                padding: const EdgeInsets.all(18),
                 child: Form(
                   key: form,
                   child: Column(
@@ -331,9 +389,17 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                       ),
                       const SizedBox(height: 22),
-                      FilledButton(
+                      FilledButton.icon(
                         onPressed: busy ? null : () => signIn(),
-                        child: Text(busy ? 'Signing in…' : 'Open my shop'),
+                        icon: busy
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.arrow_forward_rounded),
+                        label: Text(busy ? 'Signing in…' : 'Open my shop'),
                       ),
                     ],
                   ),
@@ -438,7 +504,7 @@ class _LoginPageState extends State<LoginPage> {
               ),
               const SizedBox(height: 18),
               const Text(
-                'INVORA 3.15.0 · YOUR SHOP, CONNECTED',
+                'INVORA 3.15.2 · YOUR SHOP, CONNECTED',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 10, letterSpacing: 1.2),
               ),
@@ -458,7 +524,17 @@ class ShopShell extends StatefulWidget {
   State<ShopShell> createState() => _ShopShellState();
 }
 
-class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
+class _ShopShellState extends State<ShopShell>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+  late final _tabMotion = AnimationController(
+    vsync: this,
+    duration: Ui.motion,
+    value: 1,
+  );
+  late final _tabOffset = Tween<Offset>(
+    begin: const Offset(0, .012),
+    end: Offset.zero,
+  ).animate(_tabMotion.drive(CurveTween(curve: Curves.easeOutCubic)));
   Timer? reviewTimer;
   bool foreground = true, railExpanded = true;
   int tab = 0;
@@ -466,7 +542,13 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
   final _visitedTabs = <int>{0};
   void selectTab(int value) {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (value != tab && _visitedTabs.contains(value)) widget.w.revalidate();
+    if (value == tab) return;
+    if (_visitedTabs.contains(value)) widget.w.revalidate();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _tabMotion.value = 1;
+    } else {
+      _tabMotion.forward(from: 0);
+    }
     setState(() {
       tab = value;
       _visitedTabs.add(value);
@@ -501,6 +583,7 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     reviewTimer?.cancel();
+    _tabMotion.dispose();
     widget.w.dispose();
     super.dispose();
   }
@@ -512,7 +595,7 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
     builder: (c, _) {
       final w = widget.w;
       if (w.loading) {
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const _OpeningShop();
       }
       if (w.error != null) {
         return Screen(
@@ -547,6 +630,8 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
       }
       return Scaffold(
         appBar: AppBar(
+          backgroundColor: const Color(0xFF093D38),
+          foregroundColor: Colors.white,
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -557,14 +642,14 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w800,
-                  color: Pro.text(context),
+                  color: Colors.white,
                 ),
               ),
               Text(
                 'Invora · ${w.branchName}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: Pro.secondary(context)),
+                style: TextStyle(fontSize: 11, color: const Color(0xFFADE8D9)),
               ),
             ],
           ),
@@ -744,51 +829,58 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
                       ),
                     ),
                   Expanded(
-                    child: IndexedStack(
-                      key: ValueKey(w.branchId),
-                      index: tab,
-                      children: [
-                        for (var pageIndex = 0; pageIndex < 5; pageIndex++)
-                          !_visitedTabs.contains(pageIndex)
-                              ? const SizedBox.shrink()
-                              : TickerMode(
-                                  enabled: pageIndex == tab,
-                                  child: switch (pageIndex) {
-                                    0 =>
-                                      w.can('reports.view')
-                                          ? OverviewPage(
-                                              w: w,
-                                              sell: () =>
-                                                  page(CheckoutPage(w: w)),
-                                              ledger: () => selectTab(3),
-                                              stock: () => selectTab(1),
-                                            )
-                                          : WorkspaceMenu(
-                                              w: w,
-                                              logout: widget.onLogout,
-                                            ),
-                                    1 =>
-                                      w.can('inventory.view')
-                                          ? InventoryPage(w: w, embedded: true)
-                                          : const Empty(
-                                              title: 'Inventory access needed',
-                                              message: 'Ask the owner to enable stock access.',
-                                            ),
-                                    2 => SalesHub(w: w),
-                                    3 =>
-                                      w.can('customers.credit.view')
-                                          ? LiveLedgerPage(w: w)
-                                          : const Empty(
-                                              title: 'Ledger access needed',
-                                              message: 'Ask the owner to enable customer account access.',
-                                            ),
-                                    _ => WorkspaceMenu(
-                                      w: w,
-                                      logout: widget.onLogout,
-                                    ),
-                                  },
-                                ),
-                      ],
+                    child: SlideTransition(
+                      position: _tabOffset,
+                      child: IndexedStack(
+                        key: ValueKey(w.branchId),
+                        index: tab,
+                        children: [
+                          for (var pageIndex = 0; pageIndex < 5; pageIndex++)
+                            !_visitedTabs.contains(pageIndex)
+                                ? const SizedBox.shrink()
+                                : TickerMode(
+                                    enabled: pageIndex == tab,
+                                    child: switch (pageIndex) {
+                                      0 =>
+                                        w.can('reports.view')
+                                            ? OverviewPage(
+                                                w: w,
+                                                sell: () =>
+                                                    page(CheckoutPage(w: w)),
+                                                ledger: () => selectTab(3),
+                                                stock: () => selectTab(1),
+                                              )
+                                            : WorkspaceMenu(
+                                                w: w,
+                                                logout: widget.onLogout,
+                                              ),
+                                      1 =>
+                                        w.can('inventory.view')
+                                            ? InventoryPage(
+                                                w: w,
+                                                embedded: true,
+                                              )
+                                            : const Empty(
+                                                title:
+                                                    'Inventory access needed',
+                                                message: 'Ask the owner to enable stock access.',
+                                              ),
+                                      2 => SalesHub(w: w),
+                                      3 =>
+                                        w.can('customers.credit.view')
+                                            ? LiveLedgerPage(w: w)
+                                            : const Empty(
+                                                title: 'Ledger access needed',
+                                                message: 'Ask the owner to enable customer account access.',
+                                              ),
+                                      _ => WorkspaceMenu(
+                                        w: w,
+                                        logout: widget.onLogout,
+                                      ),
+                                    },
+                                  ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -799,6 +891,7 @@ class _ShopShellState extends State<ShopShell> with WidgetsBindingObserver {
         bottomNavigationBar: MediaQuery.sizeOf(context).width >= Ui.desktop
             ? null
             : NavigationBar(
+                animationDuration: Ui.duration(context),
                 selectedIndex: tab,
                 onDestinationSelected: (v) => selectTab(v),
                 destinations: const [
@@ -841,22 +934,38 @@ class SalesHub extends StatelessWidget {
   Widget build(BuildContext context) => BodyList(
     maxWidth: Ui.maxContent,
     children: [
-      Text(
-        'Make a sale. Keep it clear.',
-        style: Theme.of(context).textTheme.headlineLarge,
-      ),
-      const SizedBox(height: 10),
-      const Text(
-        'Choose stock, add the customer and review payment and GST before issuing the bill.',
-      ),
-      const SizedBox(height: 24),
-      if (w.can('sales.create'))
-        FilledButton.icon(
-          onPressed: () => navigate(context, CheckoutPage(w: w)),
-          icon: const Icon(Icons.add_shopping_cart_outlined),
-          label: const Text('Start new sale'),
+      if (w.can('sales.create')) ...[
+        Panel(
+          color: const Color(0xFF093D38),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (w.can('inventory.view')) ...[
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFB5F2DD),
+                    foregroundColor: Pro.navy,
+                  ),
+                  onPressed: () => scanForSale(context, w),
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
+                  label: const Text('Scan & bill'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Color(0xFF9ABFB6)),
+                ),
+                onPressed: () => navigate(context, CheckoutPage(w: w)),
+                icon: const Icon(Icons.add_shopping_cart_outlined),
+                label: const Text('Start new sale'),
+              ),
+            ],
+          ),
         ),
-      const SizedBox(height: 24),
+      ],
+      const Section('Sales records'),
       MenuTile(
         title: 'Sales & invoices',
         subtitle: 'Find bills · print · share · return items',
@@ -866,7 +975,7 @@ class SalesHub extends StatelessWidget {
       if (w.can('payments.view'))
         MenuTile(
           title: 'Payment history',
-          subtitle: 'Actual receipts and payouts, with receipts',
+          subtitle: 'Receipts, refunds and payouts',
           icon: Icons.payments_outlined,
           onTap: () => navigate(context, PaymentsPage(w: w)),
         ),
@@ -877,7 +986,7 @@ class SalesHub extends StatelessWidget {
           icon: Icons.people_outline_rounded,
           onTap: () => navigate(context, PartiesPage(w: w)),
         ),
-      const Section('Finance that stays separate'),
+      const Section('Finance providers'),
       const Panel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1149,7 +1258,7 @@ class WorkspaceMenu extends StatelessWidget {
       ),
       const SizedBox(height: 12),
       const Text(
-        'Invora 3.15.0 · Your shop, connected',
+        'Invora 3.15.2 · Your shop, connected',
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 12),
       ),

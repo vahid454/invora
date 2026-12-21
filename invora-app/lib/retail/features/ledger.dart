@@ -175,6 +175,44 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
     }
   }
 
+  Widget _summary(Record? r, {bool failed = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Panel(
+        color: Pro.navy,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'TO COLLECT · MATCHING DUES',
+              style: TextStyle(
+                color: Color(0xFFBBD0F5),
+                fontSize: 11,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              r == null ? '—' : inr(r.money('lenaHai')),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 25,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              r == null
+                  ? (failed ? 'Totals unavailable' : 'Updating totals…')
+                  : '${r.integer('accounts')} accounts · credit held ${inr(r.money('denaHai'))}',
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> money(bool receive, [Record? person]) async {
     await navigate(
       context,
@@ -254,47 +292,21 @@ class _LiveLedgerPageState extends State<LiveLedgerPage> {
           ],
         ),
         const SizedBox(height: 4),
-        ResourceView(
-          key: ValueKey(w.branchId),
-          refreshToken: '$filters-$refresh-${w.revision}-${w.refreshRevision}',
-          load: () => w.api.get('/lenden/summary', query: w.query(filters)),
-          builder: (ctx, raw, reload) {
-            final r = Record(jsonOf(raw));
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Panel(
-                color: Pro.navy,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'TO COLLECT · MATCHING DUES',
-                      style: TextStyle(
-                        color: Color(0xFFBBD0F5),
-                        fontSize: 11,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      inr(r.money('lenaHai')),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 25,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '${r.integer('accounts')} accounts · credit held ${inr(r.money('denaHai'))}',
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
+      ],
+      pageHeader: (model) => [
+        if (!model.hasLoaded || model.error != null)
+          _summary(null, failed: model.error != null)
+        else if (model.data.summary case final totals?)
+          _summary(model.loading ? null : totals)
+        else
+          // Older shop servers provide totals through a separate route.
+          ResourceView(
+            placeholder: _summary(null),
+            refreshToken: model.data,
+            load: () => w.api.get('/lenden/summary', query: w.query(filters)),
+            builder: (_, raw, _) =>
+                _summary(model.loading ? null : Record(jsonOf(raw))),
+          ),
         Pair(
           compact: true,
           first: FilledButton.icon(

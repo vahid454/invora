@@ -70,7 +70,8 @@ class ShortcutGrid extends StatelessWidget {
                   message: actions[i].label,
                   excludeFromSemantics: true,
                   child: Material(
-                    color: Colors.transparent,
+                    color: Pro.active(context).withValues(alpha: .045),
+                    borderRadius: BorderRadius.circular(14),
                     child: InkWell(
                       onTap: actions[i].onTap,
                       borderRadius: BorderRadius.circular(14),
@@ -88,7 +89,7 @@ class ShortcutGrid extends StatelessWidget {
                                     (actions[i].color ??
                                             shortcutColors[i %
                                                 shortcutColors.length])
-                                        .withValues(alpha: .09),
+                                        .withValues(alpha: .14),
                                 borderRadius: BorderRadius.circular(13),
                               ),
                               child: Icon(
@@ -189,7 +190,7 @@ class StatisticRow extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 10),
     child: Material(
-      color: tint.withValues(alpha: .09),
+      color: tint.withValues(alpha: .14),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,

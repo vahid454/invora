@@ -52,7 +52,14 @@ String today() => day(DateTime.now());
 class PageResult {
   final List<Record> items;
   final int page, pageSize, total;
-  const PageResult(this.items, this.page, this.pageSize, this.total);
+  final Record? summary;
+  const PageResult(
+    this.items,
+    this.page,
+    this.pageSize,
+    this.total, {
+    this.summary,
+  });
   factory PageResult.from(Object? response) {
     if (response is List) {
       return PageResult(
@@ -68,6 +75,7 @@ class PageResult {
       row.integer('page', 1),
       row.integer('pageSize', 20),
       row.integer('totalItems'),
+      summary: row.json['summary'] is Map ? row.child('summary') : null,
     );
   }
   bool get hasNext => page * pageSize < total;

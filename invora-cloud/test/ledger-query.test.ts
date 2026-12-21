@@ -226,3 +226,20 @@ test('a date-only promise preserves the previous nonempty note',()=>{
  const result=followupState([{id:'n',kind:'Note',note:'Earlier customer note',createdAtUtc:'2026-12-08'}, {id:'p',kind:'Promise',note:'',promiseDate:'2026-12-20',createdAtUtc:'2026-12-09'}]);
  assert.equal(result.promiseDate,'2026-12-20');assert.equal(result.latestNote,'Earlier customer note');
 });
+
+test("collection print hides internal source IDs while retaining notes and amounts", () => {
+ const rows = collectionRows([{name:"Customer",phone:"9876500000",lenaHai:"100",
+ origins:[{businessDate:"2024-01-01",sourceId:"d13591f1-cc55-4317-b663-2612311a5139",sourceReference:"internal-record-key",note:"Phone down payment",debit:"200",remaining:"100"}]}]);
+ assert.equal(rows[0].details,"Entry\nPhone down payment");
+ assert.equal(rows[0].originalAmount,"200");
+ assert.equal(rows[0].lenaHai,"100");
+});
+
+test("six collection columns fit portrait A4 and reserve handwritten notes", () => {
+ assert.equal(collectionColumns.reduce((n,c)=>n+c.width,0),527);
+ assert.deepEqual(collectionColumns.map(c=>c.label),["Original Date","Customer & Contact","Entry Notes","Original Payment INR","Remaining Payment INR","Notes"]);
+ const row=collectionRows([{name:"Customer",phone:"9876500000",address:"Private address",latestNote:"Call in evening",origins:[{businessDate:"2024-01-01",note:"Phone due",remaining:"100"}]}])[0];
+ assert.equal(row.collectionNotes,"");
+ assert.equal(row.name,"Customer\n9876500000");
+ assert.match(row.details,/Call in evening/);
+});

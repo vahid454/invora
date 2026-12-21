@@ -666,11 +666,17 @@ export async function saleQuote(
 }
 async function accounts(u: UnitOfWork, q: Row): Promise<Row[]> {
   const scope = { branchId: q.branchId };
+  const [balances, parties, entries, followups] = await Promise.all([
+    u.list("accounts"),
+    u.list("parties"),
+    u.list("ledger"),
+    u.list("followups"),
+  ]);
   return ledgerAccounts(
-    branchRows(u, await u.list("accounts"), scope),
-    await u.list("parties"),
-    branchRows(u, await u.list("ledger"), scope),
-    branchRows(u, await u.list("followups"), scope),
+    branchRows(u, balances, scope),
+    parties,
+    branchRows(u, entries, scope),
+    branchRows(u, followups, scope),
     q,
   );
 }
@@ -881,13 +887,14 @@ export async function getRoute(
       };
     }
     const rows = await accounts(u, q);
-    if (parts[1] === "summary")
-      return {
-        accounts: rows.length,
-        lenaHai: decimal(rows.reduce((a, r) => a + money(r.lenaHai), 0)),
-        denaHai: decimal(rows.reduce((a, r) => a + money(r.denaHai), 0)),
-      };
-    return page(rows, q);
+    // Compute totals before slicing so the amount always covers the full filter.
+    const summary = {
+      accounts: rows.length,
+      lenaHai: decimal(rows.reduce((a, r) => a + money(r.lenaHai), 0)),
+      denaHai: decimal(rows.reduce((a, r) => a + money(r.denaHai), 0)),
+    };
+    if (parts[1] === "summary") return summary;
+    return { ...page(rows, q), summary };
   }
   if (path === "/dashboard/actions") {
     u.allow("reports.view");
@@ -896,17 +903,16 @@ export async function getRoute(
         u.actor.permissions?.includes("customers.credit.view"),
       canStock =
         u.actor.isOwner || u.actor.permissions?.includes("inventory.view");
-    const rows = canCredit ? await accounts(u, { branchId: q.branchId }) : [],
-      stocks = canStock
-        ? await exportRows(
-            u,
-            "/inventory/internal-stock",
-            { branchId: q.branchId, availableOnly: true },
-            true,
-          )
-        : [],
-      products = canStock ? await u.list("products") : [],
-      actions: Row[] = [];
+    const canRepair = u.actor.isOwner || u.actor.permissions?.includes("repairs.view");
+    const [rows, stock, jobs] = await Promise.all([
+      canCredit ? accounts(u, { branchId: q.branchId }) : [],
+      canStock
+        ? readStock(u, { branchId: q.branchId, availableOnly: true })
+        : null,
+      canRepair ? u.list("repairJobs") : [],
+    ]);
+    const stocks = stock?.rows ?? [];
+    const actions: Row[] = [];
     for (const r of rows
       .filter(
         (r) =>
@@ -928,10 +934,7 @@ export async function getRoute(
         (r) =>
           r.kind === "quantity" &&
           r.quantity <=
-            Number(
-              products.find((p) => p.id === r.productVariantId)?.reorderLevel ??
-                3,
-            ),
+            Number(stock?.productById.get(r.productVariantId)?.reorderLevel ?? 3),
       )
       .slice(0, 5))
       actions.push({
@@ -950,8 +953,8 @@ export async function getRoute(
         subtitle: "In stock for over 60 days",
         productVariantId: r.productVariantId,
       });
-    if (u.actor.isOwner || u.actor.permissions?.includes("repairs.view"))
-      for (const j of branchRows(u, await u.list("repairJobs"), {
+    if (canRepair)
+      for (const j of branchRows(u, jobs, {
         branchId: q.branchId,
       })
         .filter((j) => j.status === "Ready")
@@ -979,11 +982,10 @@ export async function getRoute(
   if (base === "inventory") {
     u.allow("inventory.view");
     if (parts[1] === "groups") {
-      const stocks = await exportRows(u, "/inventory/internal-stock", q, true),
-        products = await u.list("products");
+      const { rows: stocks, productById } = await readStock(u, q);
       const groups = new Map<string, Row>();
       for (const r of stocks) {
-        const p = products.find((p) => p.id === r.productVariantId);
+        const p = productById.get(r.productVariantId);
         if (!p) continue;
         const group = groups.get(p.id) ?? {
           ...p,
@@ -1003,7 +1005,7 @@ export async function getRoute(
       );
     }
     if (parts[1] === "stock") {
-      const rows = await exportRows(u, "/inventory/internal-stock", q, true);
+      const { rows } = await readStock(u, q);
       return page(rows, q);
     }
     if (parts[1] === "scan") {
@@ -2677,8 +2679,20 @@ export async function reports(
     !q.from || !q.to || q.from <= q.to,
     "Report start date must not follow its end date.",
   );
-  const catalog = await u.list("products"),
-    allSalesForFilter = branchRows(u, await u.list("sales"), {
+  const [catalog, saleRows, creditRows, paymentRows, expenseRows, unitRows, balanceRows, accountRows, parties] = await Promise.all([
+    u.list("products"),
+    u.list("sales"),
+    u.list("creditNotes"),
+    u.list("payments"),
+    u.list("expenses"),
+    u.list("units"),
+    u.list("balances"),
+    u.list("accounts"),
+    u.list("parties"),
+  ]);
+  const productById = new Map(catalog.map((p) => [p.id, p]));
+  const customerIds = new Set(parties.filter((p) => p.type === "Customer").map((p) => p.id));
+  const allSalesForFilter = branchRows(u, saleRows, {
       branchId: q.branchId,
     }),
     matchIds = new Set(
@@ -2690,30 +2704,29 @@ export async function reports(
     sales = filtered(allSalesForFilter, q).filter(
       (s) => s.status === "Completed" && matchIds.has(s.id),
     ),
-    returns = branchRows(u, await u.list("creditNotes"), q).filter(
+    returns = branchRows(u, creditRows, q).filter(
       (r) => !narrowed || matchIds.has(r.saleId),
     ),
-    payments = branchRows(u, await u.list("payments"), q).filter(
+    payments = branchRows(u, paymentRows, q).filter(
       (p) => !p.isReversed && (!narrowed || matchIds.has(p.sourceId)),
     ),
-    expenses = branchRows(u, await u.list("expenses"), q),
+    expenses = branchRows(u, expenseRows, q),
     stockMatches = (s: Row) => {
-      const p = catalog.find((p) => p.id === s.productVariantId);
+      const p = productById.get(s.productVariantId);
       return (
         (!q.category || (p?.category ?? s.category) === q.category) &&
         (!q.brand || (p?.brand ?? s.brand) === q.brand)
       );
     },
-    units = branchRows(u, await u.list("units"), {
+    units = branchRows(u, unitRows, {
       branchId: q.branchId,
     }).filter(stockMatches),
-    bulk = branchRows(u, await u.list("balances"), {
+    bulk = branchRows(u, balanceRows, {
       branchId: q.branchId,
     }).filter(stockMatches),
-    allAccounts = branchRows(u, await u.list("accounts"), {
+    allAccounts = branchRows(u, accountRows, {
       branchId: q.branchId,
-    }),
-    parties = await u.list("parties");
+    });
   const filterOptions = {
     staff: [
       ...new Map(
@@ -2733,7 +2746,7 @@ export async function reports(
   const sum = (rows: Row[], key: string) =>
       rows.reduce((a, r) => a + money(r[key], true), 0),
     customer = (p: Row) =>
-      parties.find((x) => x.id === p.partyId)?.type === "Customer";
+      customerIds.has(p.partyId);
   if (path === "/dashboard/summary" || path === "/reports/business") {
     const customers = allAccounts.filter(customer),
       suppliers = allAccounts.filter((a) => !customer(a));
@@ -2816,10 +2829,9 @@ export async function reports(
       result.purchaseValue = decimal(sum(purchases, "total"));
       result.purchaseInvoices = purchases.length;
     }
-    const products = await u.list("products"),
-      categories = await u.list("categories");
+    const categories = await u.list("categories");
     const group = (pid: string) => {
-      const p = products.find((p) => p.id === pid);
+      const p = productById.get(pid);
       return (
         categories.find((c) => c.name === p?.category)?.group ??
         p?.category ??
@@ -2840,13 +2852,13 @@ export async function reports(
       count(
         sales,
         (l) =>
-          !products.find((p) => p.id === l.productVariantId)
+          !productById.get(l.productVariantId)
             ?.repairServiceJobId,
       ) -
       count(
         returns,
         (l) =>
-          !products.find((p) => p.id === l.productVariantId)
+          !productById.get(l.productVariantId)
             ?.repairServiceJobId,
       );
     result.phonesSold =
@@ -2856,12 +2868,13 @@ export async function reports(
       (r) => r.status === "InStock",
     ).length;
     result.quantityStock = bulk.reduce((n, r) => n + Number(r.quantity), 0);
+    const financedIds = new Set(sales.filter((s) => s.finance).map((s) => s.id));
     result.downPaymentReceived = decimal(
       sum(
         payments.filter(
           (p) =>
             p.direction === "In" &&
-            sales.some((s) => s.id === p.sourceId && s.finance),
+            financedIds.has(p.sourceId),
         ),
         "amount",
       ),
@@ -2895,9 +2908,7 @@ export async function reports(
         ),
       };
     });
-    const allSales = branchRows(u, await u.list("sales"), {
-      branchId: q.branchId,
-    });
+    const saleById = new Map(allSalesForFilter.map((sale) => [sale.id, sale]));
     const canCost =
       u.actor.isOwner || u.actor.permissions?.includes("inventory.cost.view");
     result.breakdowns = {};
@@ -2909,9 +2920,9 @@ export async function reports(
       ] as [Row[], number][]) {
         for (const doc of docs)
           for (const l of doc.items) {
-            const p = products.find((p) => p.id === l.productVariantId),
+            const p = productById.get(l.productVariantId),
               original =
-                sign === -1 ? allSales.find((s) => s.id === doc.saleId) : doc;
+                sign === -1 ? saleById.get(doc.saleId) : doc;
             const key =
               dimension === "staff"
                 ? (original?.actorId ?? "Unassigned")
@@ -2963,7 +2974,7 @@ export async function reports(
         .filter(
           (e) =>
             ["PaymentReceived", "LenDenReceived"].includes(e.kind) &&
-            parties.find((p) => p.id === e.partyId)?.type === "Customer",
+            customer(e),
         )
         .reduce((n, e) => n + money(e.credit), 0),
     );
@@ -3120,13 +3131,69 @@ export async function reports(
     daily,
   };
 }
+async function readStock(u: UnitOfWork, q: Row) {
+  u.allow("inventory.view");
+  const [unitRows, balanceRows, products] = await Promise.all([
+    u.list("units"),
+    u.list("balances"),
+    u.list("products"),
+  ]);
+  const filters = { ...q, search: undefined };
+  const units = branchRows(u, unitRows, filters);
+  const bulk = branchRows(u, balanceRows, filters);
+  const productById = new Map(products.map((p) => [p.id, p]));
+  let rows: Row[] = [
+    ...units.map((r): Row => {
+      const product = productById.get(r.productVariantId);
+      const unit = catalogStock(r, product);
+      return {
+        ...unit,
+        kind: "unit",
+        barcode: product?.barcode ?? "",
+        originalDate: r.receivedAtUtc?.slice(0, 10),
+        quantity: 1,
+        description: [unit.description, ...(r.identifiers ?? [])].join("\n"),
+      };
+    }),
+    ...bulk.map((r): Row => {
+      const product = productById.get(r.productVariantId);
+      return {
+        ...r,
+        kind: "quantity",
+        sku: product?.sku ?? "",
+        barcode: product?.barcode ?? "",
+        category: product?.category ?? r.category,
+        brand: product?.brand ?? r.brand,
+        sellingPrice: product?.sellingPrice ?? r.sellingPrice,
+        name: product?.name ?? r.name,
+        description: product?.name ?? r.name,
+        status: r.quantity > 0 ? "InStock" : "OutOfStock",
+      };
+    }),
+  ].filter(
+    (r) =>
+      (!q.productVariantId || r.productVariantId === q.productVariantId) &&
+      (!q.status || r.status === q.status) &&
+      (!q.brand || r.brand === q.brand) &&
+      (!q.category || r.category === q.category),
+  );
+  if (q.availableOnly === true || q.availableOnly === "true")
+    rows = rows.filter((r) => r.status === "InStock");
+  if (q.stockKind) rows = rows.filter((r) => r.kind === q.stockKind);
+  if (
+    !u.actor.isOwner &&
+    !u.actor.permissions?.includes("inventory.cost.view")
+  )
+    rows = rows.map((r) => stockVisibility(u, r));
+  return { rows: filtered(rows, q), productById };
+}
+
 export async function exportRows(
   u: UnitOfWork,
   path: string,
   q: Row,
-  internalStock = false,
 ): Promise<Row[]> {
-  if (!internalStock) u.allow("reports.export");
+  u.allow("reports.export");
   if (path.startsWith("/lenden/")) {
     u.allow("customers.credit.view");
     const rows = await accounts(u, { ...q, filter: q.filter ?? "owed" });
@@ -3138,72 +3205,7 @@ export async function exportRows(
         )
       : rows;
   }
-  if (path.startsWith("/inventory/")) {
-    u.allow("inventory.view");
-    const units = branchRows(u, await u.list("units"), {
-        ...q,
-        search: undefined,
-      }),
-      bulk = branchRows(u, await u.list("balances"), {
-        ...q,
-        search: undefined,
-      }),
-      products = await u.list("products");
-    let rows: Row[] = [
-      ...units.map((r): Row => ({
-        ...catalogStock(
-          r,
-          products.find((p) => p.id === r.productVariantId),
-        ),
-        kind: "unit",
-        barcode:
-          products.find((p) => p.id === r.productVariantId)?.barcode ?? "",
-        originalDate: r.receivedAtUtc?.slice(0, 10),
-        quantity: 1,
-        description: [
-          catalogStock(
-            r,
-            products.find((p) => p.id === r.productVariantId),
-          ).description,
-          ...(r.identifiers ?? []),
-        ].join("\n"),
-      })),
-      ...bulk.map((r): Row => ({
-        ...r,
-        kind: "quantity",
-        sku: products.find((p) => p.id === r.productVariantId)?.sku ?? "",
-        barcode:
-          products.find((p) => p.id === r.productVariantId)?.barcode ?? "",
-        category:
-          products.find((p) => p.id === r.productVariantId)?.category ??
-          r.category,
-        brand:
-          products.find((p) => p.id === r.productVariantId)?.brand ?? r.brand,
-        sellingPrice:
-          products.find((p) => p.id === r.productVariantId)?.sellingPrice ??
-          r.sellingPrice,
-        name: products.find((p) => p.id === r.productVariantId)?.name ?? r.name,
-        description:
-          products.find((p) => p.id === r.productVariantId)?.name ?? r.name,
-        status: r.quantity > 0 ? "InStock" : "OutOfStock",
-      })),
-    ].filter(
-      (r) =>
-        (!q.productVariantId || r.productVariantId === q.productVariantId) &&
-        (!q.status || r.status === q.status) &&
-        (!q.brand || r.brand === q.brand) &&
-        (!q.category || r.category === q.category),
-    );
-    if (q.availableOnly === true || q.availableOnly === "true")
-      rows = rows.filter((r) => r.status === "InStock");
-    if (q.stockKind) rows = rows.filter((r) => r.kind === q.stockKind);
-    if (
-      !u.actor.isOwner &&
-      !u.actor.permissions?.includes("inventory.cost.view")
-    )
-      rows = rows.map((r) => stockVisibility(u, r));
-    return filtered(rows, q);
-  }
+  if (path.startsWith("/inventory/")) return (await readStock(u, q)).rows;
   if (path.includes("/statement/")) {
     u.allow("customers.credit.view");
     const party = path.split("/")[2];
@@ -3245,33 +3247,41 @@ export async function exportRows(
   if (collection === "sales") {
     const provider = q.financeProvider ?? q.finance;
     if (provider) rows = rows.filter((r) => r.finance?.provider === provider);
-    const catalog = await u.list("products");
-    const entries = branchRows(u, await u.list("ledger"), {
-      branchId: q.branchId,
-    });
-    rows = rows
-      .filter((r) => matchesInvoice(r, q, catalog))
-      .map((r) =>
-        saleDto(u, {
-          ...r,
-          outstanding: decimal(
-            openOrigins(
-              entries.filter(
-                (e) => e.partyId === r.partyId && e.branchId === r.branchId,
-              ),
-            )
-              .filter((e) => e.sourceId === r.id)
-              .reduce((n, e) => n + e.remaining, 0),
-          ),
-        }),
-      );
+    const [catalog, ledger] = await Promise.all([
+      u.list("products"),
+      u.list("ledger"),
+    ]);
+    rows = rows.filter((r) => matchesInvoice(r, q, catalog));
+    // Replay the whole account once, including older invoices and later payments
+    // outside the export period. Only display the requested invoices.
+    const account = (r: Row) => JSON.stringify([r.branchId, r.partyId]);
+    const byAccount = new Map<string, Row[]>();
+    for (const sale of rows) byAccount.set(account(sale), []);
+    for (const entry of branchRows(u, ledger, { branchId: q.branchId })) {
+      byAccount.get(account(entry))?.push(entry);
+    }
+    const outstanding = new Map<string, number>();
+    const invoice = (key: string, id: string) => JSON.stringify([key, id]);
+    for (const [key, entries] of byAccount) {
+      for (const source of openOrigins(entries)) {
+        const id = invoice(key, source.sourceId);
+        outstanding.set(id, (outstanding.get(id) ?? 0) + source.remaining);
+      }
+    }
+    rows = rows.map((r) =>
+      saleDto(u, {
+        ...r,
+        outstanding: decimal(outstanding.get(invoice(account(r), r.id)) ?? 0),
+      }),
+    );
   }
   if (collection === "payments") {
     const parties = await u.list("parties");
+    const byId = new Map(parties.map((party) => [party.id, party]));
     rows = rows.map((r) => ({
       ...r,
-      partyName: parties.find((p) => p.id === r.partyId)?.name ?? "",
-      phone: parties.find((p) => p.id === r.partyId)?.phone ?? "",
+      partyName: byId.get(r.partyId)?.name ?? "",
+      phone: byId.get(r.partyId)?.phone ?? "",
     }));
     if (invoiceFiltered(q)) {
       const catalog = await u.list("products"),

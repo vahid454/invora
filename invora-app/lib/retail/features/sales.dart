@@ -788,8 +788,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Place of supply / delivery state',
-                        helperText:
-                            'Confirm the delivery state before reviewing GST.',
+                        helperText: 'Check the state for GST.',
                       ),
                       items: widget.w.states
                           .map(
@@ -956,11 +955,12 @@ class _CheckoutPageState extends State<CheckoutPage> {
                   ),
                 ),
               if (draft.isEmpty)
-                OutlinedButton.icon(
+                FilledButton.tonalIcon(
                   onPressed: add,
-                  icon: const Icon(Icons.add_rounded),
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
                   label: const Text('Add item · Search / scan'),
                 ),
+              const SizedBox(height: 14),
               TextFormField(
                 controller: note,
                 maxLength: 1000,
@@ -969,7 +969,8 @@ class _CheckoutPageState extends State<CheckoutPage> {
                 enabled: draft.isEmpty,
                 decoration: const InputDecoration(
                   labelText: 'Invoice / LenDen note (optional)',
-                  helperText: 'Printed on the invoice and collection report.',
+                  helperMaxLines: 3,
+                  helperText: 'Prints on invoice and collection report.',
                 ),
               ),
               if (widget.quotation)
@@ -1181,7 +1182,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
                           'Finance company · $provider',
                           inr(quote!.money('financePending')),
                         ),
-                      const SizedBox(height: 12),
+                      const Divider(height: 20),
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(

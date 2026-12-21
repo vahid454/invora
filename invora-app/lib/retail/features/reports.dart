@@ -115,376 +115,87 @@ class _OverviewPageState extends State<OverviewPage> {
 
   String get periodTo => period == 'Yesterday' ? periodFrom : today();
   @override
-  Widget build(BuildContext context) => ResourceView(
-    key: ValueKey(w.branchId),
-    refreshToken: '${w.revision}-${w.refreshRevision}-$period',
-    load: () => w.api.get(
-      '/dashboard/summary',
-      query: w.query({'from': periodFrom, 'to': periodTo}),
-    ),
-    builder: (c, raw, reload) {
-      final r = Record(jsonOf(raw));
-      final canSell = w.can('sales.create');
-      final canPurchase = w.can('purchase.create');
-      final canScan = canSell && w.can('inventory.view');
-      final secondaryActionStyle = OutlinedButton.styleFrom(
-        foregroundColor: Colors.white,
-        side: const BorderSide(color: Color(0xFF9ABFB6)),
-      );
-      final saleAction = OutlinedButton.icon(
-        style: secondaryActionStyle,
-        onPressed: widget.sell,
-        icon: const Icon(Icons.point_of_sale_outlined),
-        label: const Text('New sale'),
-      );
-      final purchaseAction = OutlinedButton.icon(
-        style: secondaryActionStyle,
-        onPressed: () => navigate(c, PurchaseEditor(w: w)),
-        icon: const Icon(Icons.move_to_inbox_outlined),
-        label: const Text('Purchase'),
-      );
-      final transactionActions = canSell && canPurchase
-          ? Pair(compact: true, first: saleAction, second: purchaseAction)
-          : canSell
-          ? saleAction
-          : purchaseAction;
-      final scanAction = FilledButton.icon(
-        style: FilledButton.styleFrom(
-          backgroundColor: const Color(0xFFB5F2DD),
-          foregroundColor: const Color(0xFF123E34),
-        ),
-        onPressed: () => scanForSale(c, w),
-        icon: const Icon(Icons.qr_code_scanner_rounded),
-        label: const Text('Scan & bill'),
-      );
+  Widget build(BuildContext c) {
+    final canSell = w.can('sales.create');
+    final canPurchase = w.can('purchase.create');
+    final canScan = canSell && w.can('inventory.view');
+    final secondaryActionStyle = OutlinedButton.styleFrom(
+      foregroundColor: Colors.white,
+      side: const BorderSide(color: Color(0xFF9ABFB6)),
+    );
+    final saleAction = OutlinedButton.icon(
+      style: secondaryActionStyle,
+      onPressed: widget.sell,
+      icon: const Icon(Icons.point_of_sale_outlined),
+      label: const Text('New sale'),
+    );
+    final purchaseAction = OutlinedButton.icon(
+      style: secondaryActionStyle,
+      onPressed: () => navigate(c, PurchaseEditor(w: w)),
+      icon: const Icon(Icons.move_to_inbox_outlined),
+      label: const Text('Purchase'),
+    );
+    final transactionActions = canSell && canPurchase
+        ? Pair(compact: true, first: saleAction, second: purchaseAction)
+        : canSell
+        ? saleAction
+        : purchaseAction;
+    final scanAction = FilledButton.icon(
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xFFB5F2DD),
+        foregroundColor: const Color(0xFF123E34),
+      ),
+      onPressed: () => scanForSale(c, w),
+      icon: const Icon(Icons.qr_code_scanner_rounded),
+      label: const Text('Scan & bill'),
+    );
 
-      return BodyList(
-        maxWidth: Ui.maxContent,
-        children: [
-          if (canSell || canPurchase) ...[
-            DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(Ui.radius),
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF123E34), Color(0xFF115B54)],
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: canScan
-                    ? LayoutBuilder(
-                        builder: (context, box) => box.maxWidth >= 600
-                            ? Pair(
-                                first: scanAction,
-                                second: transactionActions,
-                              )
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  scanAction,
-                                  const SizedBox(height: 8),
-                                  transactionActions,
-                                ],
-                              ),
-                      )
-                    : transactionActions,
+    return BodyList(
+      maxWidth: Ui.maxContent,
+      children: [
+        if (canSell || canPurchase) ...[
+          DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(Ui.radius),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF123E34), Color(0xFF115B54)],
               ),
             ),
-            const SizedBox(height: 12),
-          ],
-          ShortcutGrid(
-            actions: [
-              if (w.can('inventory.adjust'))
-                ShopShortcut(
-                  'Bulk stock',
-                  Icons.add_box_outlined,
-                  () => navigate(c, AddItemPage(w: w)),
-                ),
-              if (w.can('reports.view'))
-                ShopShortcut(
-                  'Reports',
-                  Icons.bar_chart_rounded,
-                  () => navigate(
-                    c,
-                    ReportsPage(
-                      w: w,
-                      initialFrom: periodFrom,
-                      initialTo: periodTo,
-                    ),
-                  ),
-                ),
-              if (w.can('customers.view'))
-                ShopShortcut(
-                  'Customers',
-                  Icons.people_alt_rounded,
-                  () => navigate(c, PartiesPage(w: w)),
-                ),
-              if (w.can('sales.view'))
-                ShopShortcut(
-                  'Invoices',
-                  Icons.receipt_long_rounded,
-                  () => navigate(c, InvoicesPage(w: w)),
-                ),
-            ],
-          ),
-          const Section('Statistics'),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final choice in [
-                  'Today',
-                  'Yesterday',
-                  'This week',
-                  'This month',
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 4),
-                    child: ChoiceChip(
-                      label: Text(
-                        switch (choice) {
-                          'This week' => 'Week',
-                          'This month' => 'Month',
-                          _ => choice,
-                        },
-                        semanticsLabel: choice,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      showCheckmark: false,
-                      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      selected: period == choice,
-                      onSelected: (_) => setState(() => period = choice),
-                    ),
-                  ),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: canScan
+                  ? LayoutBuilder(
+                      builder: (context, box) => box.maxWidth >= 600
+                          ? Pair(first: scanAction, second: transactionActions)
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                scanAction,
+                                const SizedBox(height: 8),
+                                transactionActions,
+                              ],
+                            ),
+                    )
+                  : transactionActions,
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(
-              '${displayDate(periodFrom)} – ${displayDate(periodTo)} · This branch',
-              style: Theme.of(c).textTheme.bodySmall,
-            ),
-          ),
-          SummaryGrid(
-            minWidth: 160,
-            children: [
-              MetricCard(
-                label: period == 'Today' ? 'SALES TODAY' : 'Net sales',
-                value: inr(r.money('netSales')),
-                icon: Icons.point_of_sale_rounded,
-                caption:
-                    '${r.integer('invoices')} invoices · ${r.integer('phonesSold')} phones sold',
-                onTap: w.can('sales.view')
-                    ? () => navigate(
-                        c,
-                        InvoicesPage(
-                          w: w,
-                          initialFrom: periodFrom,
-                          initialTo: periodTo,
-                        ),
-                      )
-                    : null,
-              ),
-              if (r.json.containsKey('purchaseValue'))
-                MetricCard(
-                  label: 'Purchase value',
-                  value: inr(r.money('purchaseValue')),
-                  icon: Icons.move_to_inbox_rounded,
-                  caption:
-                      '${r.integer('purchaseInvoices')} completed purchases',
-                  onTap: () => navigate(
-                    c,
-                    PurchasesPage(
-                      w: w,
-                      initialFrom: periodFrom,
-                      initialTo: periodTo,
-                    ),
-                  ),
-                ),
-              if (r.json.containsKey('operatingProfit'))
-                MetricCard(
-                  label: 'Operating profit',
-                  value: inr(r.money('operatingProfit')),
-                  icon: Icons.insights_outlined,
-                  tint: Pro.green,
-                  caption: 'After recorded expenses and stock losses; before income tax',
-                  onTap: () => navigate(
-                    c,
-                    ReportsPage(
-                      w: w,
-                      initialFrom: periodFrom,
-                      initialTo: periodTo,
-                    ),
-                  ),
-                ),
-              if (r.json.containsKey('grossProfit'))
-                MetricCard(
-                  label: 'Gross profit',
-                  value: inr(r.money('grossProfit')),
-                  icon: Icons.trending_up_rounded,
-                  tint: Pro.green,
-                  caption: 'Sales less cost of sold items, before expenses',
-                ),
-              if (w.can('expenses.view'))
-                MetricCard(
-                  label: 'Expenses',
-                  value: inr(r.money('expenses')),
-                  icon: Icons.south_east_rounded,
-                  tint: Pro.red,
-                  onTap: () => navigate(
-                    c,
-                    ExpensesPage(
-                      w: w,
-                      initialFrom: periodFrom,
-                      initialTo: periodTo,
-                    ),
-                  ),
-                ),
-            ],
           ),
           const SizedBox(height: 12),
-          Pair(
-            compact: true,
-            equalHeight: true,
-            first: MetricCard(
-              label: period == 'Today' ? 'Received today' : 'Money received',
-              value: inr(r.money('paymentsReceived')),
-              caption: 'Net actual customer receipts',
-              icon: Icons.south_west_rounded,
-              tint: Pro.green,
-              onTap: () => navigate(
-                c,
-                PaymentsPage(w: w, from: periodFrom, to: periodTo),
+        ],
+        ShortcutGrid(
+          actions: [
+            if (w.can('inventory.adjust'))
+              ShopShortcut(
+                'Bulk stock',
+                Icons.add_box_outlined,
+                () => navigate(c, AddItemPage(w: w)),
               ),
-            ),
-            second: MetricCard(
-              label: 'Devices in stock',
-              value: '${r.integer('availableDevices')}',
-              caption: '${r.integer('quantityStock')} quantity items',
-              icon: Icons.smartphone_rounded,
-              onTap: () => navigate(
-                c,
-                InventoryPage(
-                  w: w,
-                  initialStatus: 'InStock',
-                  grouped: false,
-                  initialStockKind: 'unit',
-                ),
-              ),
-            ),
-          ),
-          ...[
-            const Section('Needs attention'),
-            ResourceView(
-              load: () => w.api.get('/dashboard/actions', query: w.query()),
-              builder: (ctx, value, retry) {
-                final actions = Record(jsonOf(value)).records('actions');
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (actions.isEmpty)
-                      const Panel(
-                        child: Text(
-                          'No urgent follow-ups in this branch. Open LenDen or Stock to review all records.',
-                        ),
-                      ),
-                    for (final a in actions)
-                      MenuTile(
-                        title: a.text('title'),
-                        subtitle: a.text('subtitle'),
-                        icon: a.text('kind') == 'collection'
-                            ? Icons.person_outline_rounded
-                            : a.text('kind') == 'repair'
-                            ? Icons.build_circle_outlined
-                            : Icons.inventory_2_outlined,
-                        onTap: () {
-                          if (a.text('kind') == 'repair') {
-                            navigate(
-                              ctx,
-                              RepairDetail(w: w, id: a.text('jobId')),
-                            );
-                          } else if (a.text('kind') == 'stock') {
-                            navigate(
-                              ctx,
-                              InventoryPage(
-                                w: w,
-                                initialProductId: a.text('productVariantId'),
-                                grouped: false,
-                              ),
-                            );
-                          } else {
-                            navigate(
-                              ctx,
-                              Screen(
-                                title: 'Customer collection',
-                                body: LiveLedgerPage(
-                                  w: w,
-                                  initialSearch: a.text('title'),
-                                ),
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 12),
-            Pair(
-              compact: true,
-              first: OutlinedButton.icon(
-                onPressed: widget.ledger,
-                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                label: const Text('Collect dues'),
-              ),
-              second: w.can('shifts.use')
-                  ? OutlinedButton.icon(
-                      onPressed: () => navigate(c, ShiftsPage(w: w)),
-                      icon: const Icon(Icons.schedule_rounded, size: 18),
-                      label: const Text('My shift'),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ],
-          if (w.user.owner) ...[
-            const Section('Money picture'),
-            MoneyPicture(r: r),
-            const Section('Payment methods'),
-            PaymentBoard(
-              rows: r.records('methods'),
-              onMethod: (m) => navigate(
-                c,
-                PaymentsPage(w: w, from: periodFrom, to: periodTo, method: m),
-              ),
-            ),
-            const SizedBox(height: 12),
-            MetricCard(
-              label: period == 'Today'
-                  ? 'Assigned to finance today'
-                  : 'Assigned to finance',
-              value: inr(r.money('financeAssigned')),
-              caption: 'Not confirmation of payout',
-              icon: Icons.account_balance_outlined,
-              onTap: () => navigate(
-                c,
-                ReportsPage(
-                  w: w,
-                  initialView: 'Finance',
-                  initialFrom: periodFrom,
-                  initialTo: periodTo,
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Pair(
-              compact: true,
-              first: FilledButton.tonalIcon(
-                onPressed: () => navigate(
+            if (w.can('reports.view'))
+              ShopShortcut(
+                'Reports',
+                Icons.bar_chart_rounded,
+                () => navigate(
                   c,
                   ReportsPage(
                     w: w,
@@ -492,19 +203,301 @@ class _OverviewPageState extends State<OverviewPage> {
                     initialTo: periodTo,
                   ),
                 ),
-                icon: const Icon(Icons.insights_rounded, size: 18),
-                label: const Text('Business pulse'),
               ),
-              second: OutlinedButton.icon(
-                onPressed: () => navigate(c, OwnerReviewPage(w: w)),
-                icon: const Icon(Icons.fact_check_outlined, size: 18),
-                label: const Text('Owner review'),
+            if (w.can('customers.view'))
+              ShopShortcut(
+                'Customers',
+                Icons.people_alt_rounded,
+                () => navigate(c, PartiesPage(w: w)),
+              ),
+            if (w.can('sales.view'))
+              ShopShortcut(
+                'Invoices',
+                Icons.receipt_long_rounded,
+                () => navigate(c, InvoicesPage(w: w)),
+              ),
+          ],
+        ),
+        const Section('Statistics'),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final choice in [
+                'Today',
+                'Yesterday',
+                'This week',
+                'This month',
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: ChoiceChip(
+                    label: Text(
+                      switch (choice) {
+                        'This week' => 'Week',
+                        'This month' => 'Month',
+                        _ => choice,
+                      },
+                      semanticsLabel: choice,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    showCheckmark: false,
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    selected: period == choice,
+                    onSelected: (_) => setState(() => period = choice),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            '${displayDate(periodFrom)} – ${displayDate(periodTo)} · This branch',
+            style: Theme.of(c).textTheme.bodySmall,
+          ),
+        ),
+        ResourceView(
+          key: ValueKey(w.branchId),
+          refreshToken: (w.revision, w.refreshRevision, period),
+          load: () => w.api.get(
+            '/dashboard/summary',
+            query: w.query({'from': periodFrom, 'to': periodTo}),
+          ),
+          builder: (context, raw, _) =>
+              statistics(context, Record(jsonOf(raw))),
+        ),
+      ],
+    );
+  }
+
+  Widget statistics(BuildContext c, Record r) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      SummaryGrid(
+        minWidth: 160,
+        children: [
+          MetricCard(
+            label: period == 'Today' ? 'SALES TODAY' : 'Net sales',
+            value: inr(r.money('netSales')),
+            icon: Icons.point_of_sale_rounded,
+            caption:
+                '${r.integer('invoices')} invoices · ${r.integer('phonesSold')} phones sold',
+            onTap: w.can('sales.view')
+                ? () => navigate(
+                    c,
+                    InvoicesPage(
+                      w: w,
+                      initialFrom: periodFrom,
+                      initialTo: periodTo,
+                    ),
+                  )
+                : null,
+          ),
+          if (r.json.containsKey('purchaseValue'))
+            MetricCard(
+              label: 'Purchase value',
+              value: inr(r.money('purchaseValue')),
+              icon: Icons.move_to_inbox_rounded,
+              caption: '${r.integer('purchaseInvoices')} completed purchases',
+              onTap: () => navigate(
+                c,
+                PurchasesPage(
+                  w: w,
+                  initialFrom: periodFrom,
+                  initialTo: periodTo,
+                ),
               ),
             ),
-          ],
+          if (r.json.containsKey('operatingProfit'))
+            MetricCard(
+              label: 'Operating profit',
+              value: inr(r.money('operatingProfit')),
+              icon: Icons.insights_outlined,
+              tint: Pro.green,
+              caption:
+                  'After recorded expenses and stock losses; before income tax',
+              onTap: () => navigate(
+                c,
+                ReportsPage(w: w, initialFrom: periodFrom, initialTo: periodTo),
+              ),
+            ),
+          if (r.json.containsKey('grossProfit'))
+            MetricCard(
+              label: 'Gross profit',
+              value: inr(r.money('grossProfit')),
+              icon: Icons.trending_up_rounded,
+              tint: Pro.green,
+              caption: 'Sales less cost of sold items, before expenses',
+            ),
+          if (w.can('expenses.view'))
+            MetricCard(
+              label: 'Expenses',
+              value: inr(r.money('expenses')),
+              icon: Icons.south_east_rounded,
+              tint: Pro.red,
+              onTap: () => navigate(
+                c,
+                ExpensesPage(
+                  w: w,
+                  initialFrom: periodFrom,
+                  initialTo: periodTo,
+                ),
+              ),
+            ),
         ],
-      );
-    },
+      ),
+      const SizedBox(height: 12),
+      Pair(
+        compact: true,
+        equalHeight: true,
+        first: MetricCard(
+          label: period == 'Today' ? 'Received today' : 'Money received',
+          value: inr(r.money('paymentsReceived')),
+          caption: 'Customer receipts, net of refunds',
+          icon: Icons.south_west_rounded,
+          tint: Pro.green,
+          onTap: () =>
+              navigate(c, PaymentsPage(w: w, from: periodFrom, to: periodTo)),
+        ),
+        second: MetricCard(
+          label: 'Devices in stock',
+          value:
+              '${r.integer('availableDevices')} ${r.integer('availableDevices') == 1 ? 'unit' : 'units'}',
+          caption: '${r.integer('quantityStock')} quantity items',
+          icon: Icons.smartphone_rounded,
+          onTap: () => navigate(
+            c,
+            InventoryPage(
+              w: w,
+              initialStatus: 'InStock',
+              grouped: false,
+              initialStockKind: 'unit',
+            ),
+          ),
+        ),
+      ),
+      ...[
+        const Section('Needs attention'),
+        ResourceView(
+          refreshToken: (w.revision, w.refreshRevision),
+          load: () => w.api.get('/dashboard/actions', query: w.query()),
+          builder: (ctx, value, retry) {
+            final actions = Record(jsonOf(value)).records('actions');
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (actions.isEmpty)
+                  const Panel(
+                    child: Text(
+                      'No urgent follow-ups in this branch. Open LenDen or Stock to review all records.',
+                    ),
+                  ),
+                for (final a in actions)
+                  MenuTile(
+                    title: a.text('title'),
+                    subtitle: a.text('subtitle'),
+                    icon: a.text('kind') == 'collection'
+                        ? Icons.person_outline_rounded
+                        : a.text('kind') == 'repair'
+                        ? Icons.build_circle_outlined
+                        : Icons.inventory_2_outlined,
+                    onTap: () {
+                      if (a.text('kind') == 'repair') {
+                        navigate(ctx, RepairDetail(w: w, id: a.text('jobId')));
+                      } else if (a.text('kind') == 'stock') {
+                        navigate(
+                          ctx,
+                          InventoryPage(
+                            w: w,
+                            initialProductId: a.text('productVariantId'),
+                            grouped: false,
+                          ),
+                        );
+                      } else {
+                        navigate(
+                          ctx,
+                          Screen(
+                            title: 'Customer collection',
+                            body: LiveLedgerPage(
+                              w: w,
+                              initialSearch: a.text('title'),
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        Pair(
+          compact: true,
+          first: OutlinedButton.icon(
+            onPressed: widget.ledger,
+            icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+            label: const Text('Collect dues'),
+          ),
+          second: w.can('shifts.use')
+              ? OutlinedButton.icon(
+                  onPressed: () => navigate(c, ShiftsPage(w: w)),
+                  icon: const Icon(Icons.schedule_rounded, size: 18),
+                  label: const Text('My shift'),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+      if (w.user.owner) ...[
+        const Section('Money picture'),
+        MoneyPicture(r: r),
+        const Section('Payment methods'),
+        PaymentBoard(
+          rows: r.records('methods'),
+          onMethod: (m) => navigate(
+            c,
+            PaymentsPage(w: w, from: periodFrom, to: periodTo, method: m),
+          ),
+        ),
+        const SizedBox(height: 12),
+        MetricCard(
+          label: period == 'Today'
+              ? 'Assigned to finance today'
+              : 'Assigned to finance',
+          value: inr(r.money('financeAssigned')),
+          caption: 'Not confirmation of payout',
+          icon: Icons.account_balance_outlined,
+          onTap: () => navigate(
+            c,
+            ReportsPage(
+              w: w,
+              initialView: 'Finance',
+              initialFrom: periodFrom,
+              initialTo: periodTo,
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Pair(
+          compact: true,
+          first: FilledButton.tonalIcon(
+            onPressed: () => navigate(
+              c,
+              ReportsPage(w: w, initialFrom: periodFrom, initialTo: periodTo),
+            ),
+            icon: const Icon(Icons.insights_rounded, size: 18),
+            label: const Text('Business pulse'),
+          ),
+          second: OutlinedButton.icon(
+            onPressed: () => navigate(c, OwnerReviewPage(w: w)),
+            icon: const Icon(Icons.fact_check_outlined, size: 18),
+            label: const Text('Owner review'),
+          ),
+        ),
+      ],
+    ],
   );
 }
 
@@ -1002,7 +995,8 @@ class _ReportsPageState extends State<ReportsPage> {
                 compact: true,
                 first: MetricCard(
                   label: 'Available devices',
-                  value: '${r.integer('availableDevices')}',
+                  value:
+                      '${r.integer('availableDevices')} ${r.integer('availableDevices') == 1 ? 'unit' : 'units'}',
                   icon: Icons.smartphone_rounded,
                 ),
                 second: MetricCard(

@@ -7,6 +7,9 @@ import 'retail_components.dart';
 
 class ResourceView extends StatefulWidget {
   final Future<Object?> Function() load;
+
+  /// Replace stale values while waiting, including when filters change.
+  final Widget? placeholder;
   final Widget Function(BuildContext, Object?, VoidCallback) builder;
 
   /// Refresh data without replacing the screen's scroll/form/expansion state.
@@ -14,6 +17,7 @@ class ResourceView extends StatefulWidget {
   const ResourceView({
     super.key,
     required this.load,
+    this.placeholder,
     required this.builder,
     this.refreshToken,
   });
@@ -54,10 +58,9 @@ class _ResourceViewState extends State<ResourceView> {
         lastValue = r.data;
         hasValue = true;
       }
-      if (!hasValue && waiting) {
-        return const Center(
-          child: SingleChildScrollView(child: LoadingSurface()),
-        );
+      if (waiting && (!hasValue || widget.placeholder != null)) {
+        return widget.placeholder ??
+            const Center(child: SingleChildScrollView(child: LoadingSurface()));
       }
       final failure = r.hasError
           ? Center(
@@ -125,6 +128,7 @@ class PagedRecords extends StatefulWidget {
   final String? searchValue;
   final ValueChanged<String>? onSearchChanged;
   final List<Widget> header;
+  final List<Widget> Function(ListModel)? pageHeader;
   final List<String>? desktopColumns;
   final List<String> Function(Record)? desktopCells;
   final void Function(BuildContext, Record, VoidCallback)? onDesktopOpen;
@@ -144,6 +148,7 @@ class PagedRecords extends StatefulWidget {
     this.onSearchChanged,
     this.filters = const {},
     this.header = const [],
+    this.pageHeader,
     this.desktopColumns,
     this.desktopCells,
     this.onDesktopOpen,
@@ -309,6 +314,7 @@ class _PagedRecordsState extends State<PagedRecords> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       ...widget.header,
+                      ...?widget.pageHeader?.call(model),
                       if (widget.searchable)
                         TextField(
                           controller: searchInput,
@@ -330,19 +336,29 @@ class _PagedRecordsState extends State<PagedRecords> {
                             ),
                           ),
                         ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 6),
                       Wrap(
-                        alignment: WrapAlignment.spaceBetween,
                         crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
                         spacing: 12,
                         children: [
-                          Text(
-                            model.hasLoaded
-                                ? '${model.data.total} records'
-                                : model.error != null
-                                ? 'Records unavailable'
-                                : 'Loading records…',
-                            style: const TextStyle(fontSize: 12),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                model.hasLoaded
+                                    ? '${model.data.total} records'
+                                    : model.error != null
+                                    ? 'Records unavailable'
+                                    : 'Loading records…',
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              if (model.lastLoadedAt != null)
+                                Text(
+                                  'Updated ${TimeOfDay.fromDateTime(model.lastLoadedAt!).format(context)}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                            ],
                           ),
                           Row(
                             mainAxisSize: MainAxisSize.min,
@@ -390,11 +406,6 @@ class _PagedRecordsState extends State<PagedRecords> {
                           label: const Text('Retry loading records'),
                         ),
                       ],
-                      if (model.lastLoadedAt != null)
-                        Text(
-                          'Updated ${TimeOfDay.fromDateTime(model.lastLoadedAt!).format(context)}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
                       if (model.loading)
                         const LinearProgressIndicator(minHeight: 2),
                       if (widget.pageActions != null)
