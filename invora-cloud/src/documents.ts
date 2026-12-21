@@ -201,16 +201,16 @@ export const collectionColumns = [
   {
     key: "originalAmount",
     label: "Original Payment INR",
-    width: 75,
+    width: 64,
     align: "right" as const,
   },
   {
     key: "lenaHai",
     label: "Remaining Payment INR",
-    width: 75,
+    width: 64,
     align: "right" as const,
   },
-  { key: "collectionNotes", label: "Notes", width: 68 },
+  { key: "collectionNotes", label: "Notes", width: 90 },
 ];
 export function collectionRows(rows: Row[], q: Row = {}): Row[] {
   // One row per open source keeps original dates and amounts unambiguous and
